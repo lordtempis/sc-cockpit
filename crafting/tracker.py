@@ -25,7 +25,7 @@ class Tracker:
             game_log = Path(game_log)
             channel = game_log.parent.name.upper()
             self.store.configure(root=str(game_log.parent.parent if channel in CHANNELS else game_log.parent),
-                                 log=str(game_log), env=channel if channel in CHANNELS else 'LIVE')
+                                 log=str(game_log), env=channel if channel in CHANNELS else 'UNIDENTIFIED')
         with self.store.db() as db:
             if not db.execute("SELECT 1 FROM edition WHERE env='LIVE'").fetchone():
                 catalogue.install(db, json.loads(Path(__file__).with_name(

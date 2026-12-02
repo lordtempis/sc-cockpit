@@ -68,6 +68,7 @@ def import_rows(db, env, player, content, apply=False, external=False):
     if not isinstance(content, str):
         raise ValueError('Select a collection file.')
     content = content.lstrip('\ufeff').strip()
+    finder_handle = None
     if content.startswith('{'):
         doc = json.loads(content)
         if (doc.get('format'), doc.get('environment'), doc.get('profile')) != (FORMAT, env, player):
@@ -90,6 +91,7 @@ def import_rows(db, env, player, content, apply=False, external=False):
                 handle = (entry.get('PlayerName') or '').strip().casefold()
                 if handle:
                     handles.add(handle)
+                    finder_handle = handle
                     if len(handles) > 1 or (identity and identity[0].casefold() != handle):
                         raise ValueError(
                             'Finder CSV player differs from this profile or includes multiple players.')
@@ -107,6 +109,12 @@ def import_rows(db, env, player, content, apply=False, external=False):
     result = {'added': 0, 'duplicates': 0, 'conflicts': 0}
     db.execute('SAVEPOINT collection_import')
     try:
+        if finder_handle:
+            hint_key = 'finder-profile:' + env + ':' + player
+            saved = db.execute('SELECT value FROM setting WHERE key=?', (hint_key,)).fetchone()
+            if saved and json.loads(saved[0]) != finder_handle:
+                raise ValueError('A previous Finder import into this profile named a different player.')
+            db.execute('INSERT OR IGNORE INTO setting VALUES(?,?)', (hint_key, json.dumps(finder_handle)))
         for index, row in enumerate(rows, 1):
             if not isinstance(row, dict):
                 raise ValueError(f'Invalid row {index}.')

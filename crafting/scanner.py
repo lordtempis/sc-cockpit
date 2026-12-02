@@ -26,6 +26,8 @@ def location(root, env):
     path = Path(root)
     if path.name.upper() in CHANNELS:
         return path if path.name.upper() == env else path.parent / env
+    if (path / 'Game.log').is_file() and not (path / env).is_dir():
+        return path
     return path / env
 
 

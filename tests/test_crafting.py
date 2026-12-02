@@ -1,10 +1,8 @@
 import io
 import json
 from pathlib import Path
-import shutil
 import sqlite3
 import tempfile
-import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -299,6 +297,13 @@ class BlueprintTests(unittest.TestCase):
         self.assertEqual(detail['entry']['missions'][0]['chance'], 0)
         self.assertTrue(detail['detail_cached'])
         reopened.close()
+
+    def test_unlabelled_installation_and_unscoped_csv_do_not_combine_accounts(self):
+        custom = Tracker(self.root/'custom-data',self.root/'custom'/'Game.log',start=False)
+        self.assertEqual(custom.read({})['env'],'UNIDENTIFIED')
+        csv = 'Time Acquired,Blueprint Acquired,PlayerName\n2026-05-29T21:40:35.008Z,Sample,FirstPilot\n'
+        self.cmd('import',content=csv,external=True,player='personal')
+        self.assertRaises(ValueError,self.cmd,'preview',content=csv.replace('FirstPilot','SecondPilot'),external=True,player='personal')
 
     def test_unknown_sources_are_isolated_and_catalogue_removal_preserves_history(self):
         for n in ('first', 'second'):

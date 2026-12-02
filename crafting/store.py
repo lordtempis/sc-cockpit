@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 
-CHANNELS = ('LIVE', 'PTU', 'EPTU', 'TECH-PREVIEW', 'PREVIEW', 'HOTFIX')
+CHANNELS = ('LIVE', 'PTU', 'EPTU', 'TECH-PREVIEW', 'PREVIEW', 'HOTFIX', 'UNIDENTIFIED')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS profile(env TEXT,player TEXT,label TEXT,PRIMARY KEY(env,player));
