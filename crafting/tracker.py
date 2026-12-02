@@ -20,6 +20,7 @@ class Tracker:
         self.scanner = Scanner(self.store, self.match_events)
         self.job_lock = threading.Lock()
         self.job = 'Idle'
+        self.download_worker = None
         cfg = self.store.settings()
         if game_log and not cfg.get('custom_root'):
             game_log = Path(game_log)
@@ -50,6 +51,8 @@ class Tracker:
         self.scanner.wake.set()
         if self.thread.is_alive():
             self.thread.join(2)
+        if self.download_worker and self.download_worker.is_alive():
+            self.download_worker.join(2)
 
     def scope(self, db, q):
         cfg = self.store.settings()
@@ -211,16 +214,24 @@ class Tracker:
                     try:
                         doc = catalogue.wiki_catalogue(env, version, lambda n: setattr(
                             self, 'job', f'Downloaded {n} entries'))
+                        if self.scanner.stop.is_set():
+                            return
                         with self.store.db() as conn:
                             catalogue.install(conn, doc)
                         self.job = f"Updated {len(doc['entries'])} entries"
                     except Exception as exc:
-                        self.job = 'Update failed · '+str(exc)
-                        with self.store.db() as conn:
-                            audit(conn, env, '', 'catalogue error', self.job)
+                        message = 'Update failed · '+str(exc)
+                        if not self.scanner.stop.is_set():
+                            try:
+                                with self.store.db() as conn:
+                                    audit(conn, env, '', 'catalogue error', message)
+                            except (OSError, sqlite3.Error) as log_error:
+                                message += ' · Could not save activity: '+str(log_error)
+                        self.job = message
                     finally:
                         self.job_lock.release()
-                threading.Thread(target=download, daemon=True).start()
+                self.download_worker = threading.Thread(target=download, daemon=True, name='blueprint-catalogue')
+                self.download_worker.start()
                 return dict(queued=True)
             if action == 'catalogue':
                 doc = q.get('document')
