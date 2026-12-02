@@ -209,3 +209,20 @@ html[data-tablet] .tablet-only { display:block; }
 
 .time-axis { display:flex; justify-content:space-between; padding:0 .35rem; font: .78rem var(--mono); color:var(--muted); }
 #playhead { position:absolute; top:-.35rem; height:1.95rem; border-left:2px solid var(--ink); z-index:1; pointer-events:none; }
+
+.craft-toolbar, .craft-actions, #craft-nav { display:flex; align-items:center; flex-wrap:wrap; gap:.65rem; }
+#craft-body { display:grid; gap:1rem; }
+#craft-body .panel { overflow-wrap:anywhere; }
+.craft-actions { margin-block:.7rem; }
+#crafting label { display:inline-flex; align-items:center; flex-wrap:wrap; gap:.4rem; color:var(--muted); }
+#crafting input, #crafting select { max-width:100%; }
+#crafting input:not([type=checkbox]) { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:.4rem; }
+.craft-counts, .craft-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 12rem),1fr)); gap:.6rem; margin-block:.75rem; }
+.craft-counts > div { padding:.7rem; border-left:3px solid var(--teal); }
+.craft-counts strong, .craft-counts span, .craft-list small { display:block; }
+.craft-counts strong {font:600 1.7rem var(--mono);}
+.craft-list button { text-align:left;padding:.75rem; }
+.craft-list small, .craft-counts span, .craft-facts dt { color:var(--muted); }
+.craft-facts { display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,4fr);gap:.45rem 1rem; }
+.craft-facts dd { margin:0;white-space:pre-wrap; }
+#craft-toast { position:fixed; bottom:1rem; right:1rem; padding:.8rem 1rem; background:var(--panel);border:2px solid var(--teal); z-index:5; }

@@ -74,7 +74,7 @@ function warnAudio(data){
   }
 }
 
-const pageTitles = {overview:'Overview', controls:'Controls', operations:'Operations', sessions:'Sessions', player:'Player', flight:'Flight Deck', systems:'Ship Systems', log:'Event Log'};
+const pageTitles = {overview:'Overview', controls:'Controls', operations:'Operations', sessions:'Sessions', crafting:'Crafting', player:'Player', flight:'Flight Deck', systems:'Ship Systems', log:'Event Log'};
 let currentPage = 'overview';
 let historySeconds = 30;
 let dashboard = null;
@@ -108,7 +108,7 @@ systemTheme.addEventListener('change', applyTheme);
 applyTheme();
 
 function setPage(page) {
-  if (!Object.hasOwn(pageTitles, page)) page = 'overview';
+  if (!Object.hasOwn(pageTitles, page) || (tablet && page === 'crafting')) page = 'overview';
   currentPage = page;
   for (const id of Object.keys(pageTitles)) $(id).hidden = id !== page;
   const parent = ['player','flight','systems','log'].includes(page) ? 'overview' : page;
@@ -118,6 +118,7 @@ function setPage(page) {
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
+  if (page === 'crafting') window.openCrafting?.();
   document.title = pageTitles[page] + ' · SC Cockpit';
   if (page === 'sessions' && !tablet && !playback) loadRecordings().catch(showSessionError);
   const chartHost = page === 'sessions' && playback ? $('review-chart') : $('flight-chart');

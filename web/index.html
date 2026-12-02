@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Overview · SC Cockpit</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Overview · SC Cockpit</title><link rel="stylesheet" href="style.css"><script src="app.js" defer></script><script src="crafting.js" defer></script></head>
 <body>
 <header class="topbar"><div class="bar-inner">
   <div class="brand"><span class="emblem" aria-hidden="true">✦</span>SC Cockpit</div>
@@ -8,6 +8,7 @@
     <button type="button" class="nav-item" data-page="controls" aria-pressed="false">Controls</button>
     <button type="button" class="nav-item" data-page="operations" aria-pressed="false">Operations</button>
     <button type="button" class="nav-item" data-page="sessions" aria-pressed="false">Sessions</button>
+    <button type="button" class="nav-item pc-only" data-page="crafting" aria-pressed="false">Crafting</button>
   </nav>
   <div class="top-status">
     <a class="pc-only" target="_blank" rel="noopener" href="/share">Paired Displays</a><span class="tablet-only stamp">Paired display · Read-only</span>
@@ -20,7 +21,7 @@
   </div>
 </div></header>
 <button id="exit-fullscreen" hidden>Exit full screen</button>
-<main><output id="bookmark-notice" role="status"></output>
+<main><output id="craft-toast" role="status" hidden></output><output id="bookmark-notice" role="status"></output>
 <section id="replay-tools" class="panel playback" aria-label="Replay controls" hidden>
   <strong class="badge">Replay</strong><button data-go="sessions">Session review</button><button id="replay-play">Play</button>
   <label>Position <input type="range" id="replay-seek" min="0" max="0" step="0.01"></label>
@@ -116,7 +117,11 @@
 <section id="review" class="panel" hidden><div class="section-title"><h2>Session review</h2><span class="badge">Replay</span></div><p id="review-file" class="muted"></p><div id="review-readings" class="metrics"></div><p class="stamp" id="review-freshness"></p><div id="review-chart"></div>
 <h3>Timeline</h3><p id="marker-status" class="muted" role="status"></p><div class="time-axis"><span>0 s</span><span id="timeline-end"></span></div>
 <div id="marker-track" aria-label="Marker positions"><span id="playhead" aria-hidden="true"></span><div id="marker-buttons"></div></div><div id="timeline-list" aria-label="Session markers"></div></section></section>
-</main><dialog id="feed-dialog" aria-labelledby="feed-title"><div class="panel-head"><h2 id="feed-title">Telemetry diagnostics</h2><form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form></div><div class="dialog-body"><p id="feed-detail"></p><p id="diag-metadata"></p>
+<section class="view" id="crafting" hidden>
+<div class="heading"><h1>Crafting</h1><span class="badge">Personal collection · Host PC</span></div>
+<div class="craft-toolbar"><div id="craft-nav" role="group" aria-label="Crafting sections"><button data-craft="list" aria-pressed="true">Blueprints</button><button data-craft="activity">Activity</button><button data-craft="settings">Tracker settings</button></div>
+<label>Collection environment <select id="craft-env"></select></label><label>Player profile <select id="craft-profile"></select></label></div>
+<p id="craft-feedback" role="status"></p><div id="craft-body"></div></section></main><dialog id="feed-dialog" aria-labelledby="feed-title"><div class="panel-head"><h2 id="feed-title">Telemetry diagnostics</h2><form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form></div><div class="dialog-body"><p id="feed-detail"></p><p id="diag-metadata"></p>
 <section class="pc-only"><label>Find a field <input id="diag-filter" type="search"></label>
 <h3>Mapped fields</h3><div class="diag-table"><table><thead><tr><th>Field</th><th>Latest value</th><th>Unit</th><th>Age</th><th>Status</th></tr></thead><tbody id="diag-fields"></tbody></table></div>
 <details id="diag-input-panel"><summary>Decoder field delivery</summary><p class="muted">Unseen on wire means the decoder knows the field and has received no value for it this session. Unknown means delivery cannot be established.</p><div class="diag-table"><table><thead><tr><th>Input field</th><th>Delivery</th><th>Adapter</th><th>Last value</th><th>Age</th></tr></thead><tbody id="diag-inputs"></tbody></table></div></details><div class="demo-tools" id="simulation" hidden><label for="scenario" class="row-label">Demo scenario</label><select id="scenario" aria-label="Demo scenario"></select><button class="action" id="pause" type="button">Ⅱ&nbsp; Pause demo</button></div><details id="inspect"><summary>Inspect incoming telemetry</summary><pre id="raw">{}</pre></details></section></div></dialog></body></html>

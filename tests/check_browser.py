@@ -36,7 +36,7 @@ document.addEventListener('DOMContentLoaded', () => {
       function check(ok, detail) { if (!ok) throw new Error(detail); }
       check(document.querySelector('#mode').textContent.includes('DEMO'), 'did not receive demo state');
       const buttons = [...document.querySelectorAll('[data-page]')];
-      check(buttons.map(tab=>tab.dataset.page).join(',') === 'overview,controls,operations,sessions', 'tab order');
+      check(buttons.map(tab=>tab.dataset.page).join(',') === 'overview,controls,operations,sessions,crafting', 'tab order');
       check(buttons[0].getAttribute('aria-current') === 'page' && !document.querySelector('#overview').hidden, 'initial view');
       const card = id => document.getElementById(id).closest('.instrument-group').getBoundingClientRect();
       const player = card('player-title'), flight = card('flight-title');
