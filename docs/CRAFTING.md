@@ -24,3 +24,73 @@ Repository metadata and READMEs checked 2026-12-02. Dates below are last pushes 
 | [Forge](https://github.com/SeekND/Forge) | Nov 17 | Patch-specific crafting JSON, mission probabilities and manual local ownership. No declared repository license. |
 
 The three offline reference records identify the example weapons by individual factual identifiers cross-referenced against [game blueprint records](https://github.com/Sinedrone-Sentinel/dumpers_repo/blob/main/src/data/game-blueprints.json). They are a partial reference, not a census of obtainable rewards. The optional catalogue refresh reads the public [Star Citizen Wiki blueprint API](https://docs.star-citizen.wiki/) directly on the user's computer. Its [resource definition](https://github.com/StarCitizenWiki/API/blob/develop/app/Http/Resources/Game/Blueprint/BlueprintResource.php) distinguishes output-item and blueprint UUIDs, default access, mission links and recipe components. Store provenance with each version. Game data belongs to its respective owners. Upload only catalogue files you are entitled to use.
+
+## Storage, trust and updates
+
+The tracker tails the active log about once a second, imports archives on first launch and checks the archive directory again every five minutes. **Scan logs** requests an immediate incremental pass. **Rebuild from logs** resets the environment’s checkpoints, reparses available files and rechecks catalogue matches. Original logs are opened read-only. An interrupted scan can resume at the last committed chunk. An unreadable file stays eligible on a subsequent pass.
+
+SQLite stores acquisition events, their source occurrences, file checkpoints, catalogue snapshots, confirmed aliases, manual assessments, wishlist flags, wipe dates and an activity journal. One transaction commits each chunk’s new awards with its byte offset. The scanner rechecks file identity, header, prefix, offset and trailing bytes to recognize replacement or truncation. Identical environment, profile, time, original name and supplied identifiers deduplicate an event across copied logs. Separate occurrences remain inspectable. A later original log can supply the raw evidence for an earlier imported summary.
+
+A structured current-character login supplies a local, deterministic key derived from the account and character handle. Each environment has its own namespace. Files without reliable identity receive a separate unidentified session. The **Local manual collection** lets you track items before the game supplies a profile. Name changes or missing login records can leave evidence in separate profiles. Check the selector before making corrections. Exported native profile keys are pseudonymous and can link two exports to the same profile.
+
+The tracker records a historical award, a manual owned/unowned decision or a lack of evidence. A wipe marks earlier historical evidence uncertain. A subsequent award can establish more recent evidence. A manual decision takes precedence until explicitly cleared. No authoritative server inventory enumeration was verified. The UI leaves the completion percentage unknown until a catalogue explicitly supplies a complete obtainable set.
+
+The first launch includes three offline identity references. **Download LIVE catalogue** requests the public Wiki game-version record, then pinned blueprint pages. Test channels require an explicit version. A channel mismatch, invalid page, failed request or failed validation leaves the current snapshot available. A blueprint from a Wiki edition can fetch its versioned mission and recipe detail on demand. Later visits use the cached detail. A mission link supports an association. A verified roll, reputation threshold or current obtainability needs its own evidence. Optional Wiki requests contain the public version code, page parameters or blueprint UUID. The provider credits game files, RSI and community contributors, asks projects to credit the API, and specifies noncommercial use. [Star Citizen Wiki developer guide](https://api.star-citizen.wiki/developers)
+
+The local schema is version 2. Opening a supported older database creates a sibling SQLite backup before migration. An unreadable or newer database leaves the dashboard operational and reports an error in Crafting. **Preserve database and recover** moves the database and its sidecars into a dated or uniquely named preservation directory before creating a fresh collection. Keep a full backup of the crafting directory with the app closed if you need raw evidence, checkpoints and catalogue snapshots on another computer.
+
+## Catalogue files
+
+A catalogue is an independently installable UTF-8 JSON document. Import it under **Tracker settings → Local catalogue JSON** in its stated environment. The following is a minimal format example using one of the reference records.
+
+```json
+{
+  "format": "sc-cockpit.catalogue/1",
+  "environment": "LIVE",
+  "version": "reference-example",
+  "source": "https://github.com/Sinedrone-Sentinel/dumpers_repo/blob/main/src/data/game-blueprints.json",
+  "updated": "2026-11-20",
+  "complete": false,
+  "entries": [{
+    "id": "4c5a8d37-1eb2-4395-8c3e-54b8f738639d",
+    "name": "Attrition-1 Repeater",
+    "size": 1,
+    "classification": "E",
+    "obtainability": "unverified"
+  }]
+}
+```
+
+An edition requires format, environment, version, source, updated date and unique entries with an ID and name. Optional metadata includes separate string values for the human patch and exact build. Supported entry metadata includes output item ID and class, aliases, category, subcategory, manufacturer, size, classification, description, acquisition sources, missions, contractor, faction, reputation, probability, recipe, materials and quality. Supply localized or former names as explicit aliases. Omit unknown fields. The supported obtainability values are `obtainable`, `internal`, `deprecated`, `unobtainable` and `unverified`. Set `complete` only when a source establishes the complete obtainable set for that edition.
+
+The active version includes a digest of the content. Earlier snapshots preserve renames and evidence for removed records. Matching considers blueprint IDs, reviewed aliases, unique output item IDs, exact names, aliases and normalized names. It preserves variant words and numbers, checks known prefix class/size, and uses build evidence to disambiguate. An unknown explicit identifier or a tie stays unresolved. A reviewed alias applies to the chosen profile and environment. The default scope is the observed build. The user can explicitly extend it across builds.
+
+## Exchange formats
+
+**Collection import and export** supports all records or separate ownership, event, unresolved and wishlist exports. A native JSON file has `format: "sc-cockpit.collection/1"`, `environment`, `profile` and a `rows` array. CSV uses the header `format,environment,profile,kind,data`, with the row encoded as JSON in the final cell. Event times use ISO 8601 with an offset.
+
+| Row kind | Contents |
+| --- | --- |
+| `event` | Original award name and timestamp, source filename, optional item and blueprint IDs, build and patch |
+| `ownership` | Stable catalogue ID and manual `owned` or `unowned` decision |
+| `wishlist` | Stable catalogue ID |
+| `alias` | Confirmed original name, catalogue ID and build scope |
+| `reset` | Effective time of the profile’s latest recorded wipe |
+
+Native exports omit raw log lines, absolute paths and account numbers. They carry the information needed to rebuild the collection against a local catalogue. Use **Restore original profile from native backup** to recreate that profile in the selected environment on a new PC. Preview validates the entire file and rolls back its provisional changes. Apply validates it again and inserts nonconflicting rows in one transaction. Existing conflicting manual decisions, confirmed aliases and wipe dates are reported and skipped.
+
+The host also accepts Blueprint Finder’s documented `Time Acquired,Blueprint Acquired` CSV and the optional `PlayerName` column. Select the destination environment and profile and explicitly enable Finder assignment. Mixed handles or a mismatch with a known handle are rejected. That format can contain only the earliest award retained by the originating tracker. Other community formats need a documented sample or specification before an importer can reliably support them. [Blueprint Finder](https://github.com/Gcat1425/sc-blueprint-finder)
+
+## Validation and development status
+
+| Evidence | Result |
+| --- | --- |
+| Actual local LIVE installation, 1 active log and 521 backups | 140 recognized award candidates, all 140 parsed, 137 distinct original award names, one identified profile, 14 exact builds, zero file errors or duplicate occurrences. Initial scan about 22 seconds, incremental restart about 1.5 seconds on this machine. |
+| Independent offline catalogue | Three of the 140 events matched. All three classification-prefixed examples matched the expected blueprint IDs. The other 137 award events retained original evidence for reconciliation. |
+| Sanitized fixtures based on genuine login and HUD notification lines | Live append, multiple quoted names, incomplete/malformed lines, replacement, copied log rotation, truncation, repeated reads, unknown identity, distinct accounts and channels. The mixed fixture header illustrates independent branch, file version and build fields. |
+| Database and catalogue tests | 300 historical files, 3,001 catalogue entries, duplicate rebuild, manual and historical states across a wipe, restarts, conservative identity matching, catalogue rollback, versioned cached details, v1 migration and explicit damaged-database recovery. |
+| Application boundary | Production dashboard routes, host-only writes, paired-display rejection, JSON/CSV round trips, dry-run previews and conflict preservation. Dashboard JavaScript exercised through the normal routes with JavaScriptCore and an in-memory DOM. |
+
+Run `python -m unittest discover -s tests` from the repository root. On a Windows machine with Chrome or Edge, `py -3.12 tests/check_browser.py` exercises the rendered dashboard at desktop, narrow and landscape sizes. This implementation session could not run a graphical browser or the Windows executable, obtain an in-game award on demand, or connect directly to the Wiki API from the application process. Wiki integration was checked against the provider’s documented schema and simulated responses. Verify the external refresh, an actual live notification, and the rendered layouts on Windows before promoting the build.
+
+The next acquisition-planning increment can index versioned mission rewards by blueprint ID and join them to the selected profile’s missing or wishlisted entries. Validate mission IDs, contractor, reputation thresholds and probabilities against one exact build before making route recommendations. Recipe planning can consume the versioned ingredients, tiers, material quality and alternatives after validation against the crafting UI. Inventory and logistics need independent quantity, quality and location evidence. Future crew sharing should use explicit, revocable opt-in projections of stable blueprint IDs and player-selected ownership claims.

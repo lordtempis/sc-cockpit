@@ -39,8 +39,20 @@ The current development dashboard opens on **Overview**.
 | **Controls** | Pilot, Ship Systems and On Foot / EVA panels show reported states. Game input is unavailable. |
 | **Operations** | Room availability, assignment and check-in status. Local contract objectives appear when reported. Multiplayer rooms are pending. |
 | **Sessions** | Record, bookmark and review sessions on the host PC. Seek to a bookmark or recorded event to inspect readings and speed history. |
+| **Crafting** | Track blueprint acquisitions from game logs, browse the catalogue, record ownership and maintain a wishlist. Available on the host PC in the development build. |
 
 The Light/Dark switch applies across tabs and remembers your choice. Closing the browser leaves the reader running. Double-click the tray icon to reopen the dashboard. To run quietly at sign-in, enable **Start with Windows** in the tray menu and keep the EXE in its chosen folder. **Quit SC Cockpit** finishes any active recording and exits the app.
+
+## Track blueprints
+
+Open **Crafting → Blueprints** on the PC. The tracker reads the game's active log and backups as soon as it has an installation path. The game can be closed for a historical scan. Blueprint tracking works independently of the telemetry console command.
+
+1. In **Tracker settings**, check the active log path, environment and scan progress. For a custom installation enter the folder containing `LIVE` or `PTU`, choose the monitoring environment and save.
+2. Select your player profile. **Download LIVE catalogue** expands the three-entry offline reference using Star Citizen Wiki. For a test channel, enter its exact Wiki version code in settings. Cached records work offline. You can also install a local versioned catalogue JSON.
+3. Open a blueprint to see its acquisition evidence, set manual ownership or add it to your wishlist. **Resolve acquisitions** lets you confirm a catalogue identity for an unmatched award. After a wipe, record the reset in settings. Your history and manual corrections survive.
+4. Leave SC Cockpit running in the tray to follow new awards. Optional notifications appear in the host dashboard. **Activity** records imports, matches and manual changes. Settings includes diagnostics, portable JSON/CSV exports and import previews.
+
+Windows stores the collection under `%LOCALAPPDATA%\SC-Cockpit\crafting`. Acquisitions prove that an award appeared in a game log at a particular time. Server-side inventory and the complete obtainable total are unknown from these logs. See the [tracker guide, formats and validation results](docs/CRAFTING.md).
 
 ## Check for updates
 
