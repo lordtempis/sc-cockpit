@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from cockpit import State, handler_for
 from demo import sample
+from sharing import DisplayHandler
 
 # In this test server only, insert a same-origin QA script after the production
 # app. It inspects the real DOM/layout and clicks the same buttons as the user.
@@ -35,12 +36,14 @@ document.addEventListener('DOMContentLoaded', () => {
       function check(ok, detail) { if (!ok) throw new Error(detail); }
       check(document.querySelector('#mode').textContent.includes('DEMO'), 'did not receive demo state');
       const buttons = [...document.querySelectorAll('[data-page]')];
-      check(buttons.map(tab=>tab.dataset.page).join(',') === 'overview,player,flight,systems,log', 'tab order');
+      check(buttons.map(tab=>tab.dataset.page).join(',') === 'overview,controls,operations,sessions', 'tab order');
       check(buttons[0].getAttribute('aria-current') === 'page' && !document.querySelector('#overview').hidden, 'initial view');
       const card = id => document.getElementById(id).closest('.instrument-group').getBoundingClientRect();
       const player = card('player-title'), flight = card('flight-title');
       check(innerWidth > 760 ? player.right <= flight.left && player.top === flight.top : player.bottom <= flight.top,
             'responsive Player / Flight ordering');
+      check(!document.querySelector('#feed-dialog #record-start') && document.querySelector('#sessions #record-start'), 'recordings in Sessions');
+      check(document.querySelector('header a[href="/share"]'), 'paired displays in header');
       const labels = id => [...document.querySelectorAll(id + ' .metric-label')].map(node=>node.textContent).join(',');
       check(labels('#primaries') === 'Heart rate,Body temperature', 'player readings');
       check(labels('#motion') === 'Speed,Radar altitude,Vertical speed,Heading', 'flight readings');
@@ -67,12 +70,44 @@ document.addEventListener('DOMContentLoaded', () => {
           check(getComputedStyle(document.body).backgroundColor ===
             (name === 'dark' ? 'rgb(16, 26, 39)' : 'rgb(242, 245, 248)'), 'theme on ' + button.dataset.page);
         }
+        document.querySelector('[data-page="controls"]').click();
+        const pilot = document.querySelector('#panel-pilot');
+        for (const key of ['gear','lights']) {
+          const target = pilot.querySelector('[aria-describedby^="state-'+key+' "]');
+          const rect = target.getBoundingClientRect();
+          check(target.disabled && rect.height >= 44 && rect.bottom <= innerHeight && rect.top >= 0, key+' within reach');
+        }
+        for (const button of document.querySelectorAll('[data-panel]')) {
+          button.click();
+          check(!document.getElementById('panel-'+button.dataset.panel).hidden, 'panel selection');
+        }
+        document.querySelector('[data-panel="pilot"]').click();
+        check(document.querySelector('#operations button').disabled, 'no room check-in');
+        document.querySelector('[data-page="overview"]').click();
+        document.querySelector('[data-go="player"]').click();
+        check(!document.querySelector('#player').hidden, 'player drill-down');
+        document.querySelector('#player .back').click();
+        document.querySelector('[data-go="systems"]').click();
         verifyLight('Gear deployed','true','Deployed',name === 'dark' ? 'rgb(121, 228, 165)' : 'rgb(33, 135, 88)');
         verifyLight('Landed','false','Airborne',name === 'dark' ? 'rgb(255, 142, 134)' : 'rgb(189, 72, 60)');
         const config = document.getElementById('sys-config');
         check(!config.textContent.includes('Transformation deployed'), 'missing transformation hidden');
         const valid = latest;
         const sections = valid.dashboard.sections;
+        const raw = 'RSI_Aurora_Mk2_938365358116';
+        const named = {...sections.vehicle, name:raw, class:'RSI_Aurora_Mk2'};
+        displaySample({...valid, dashboard:{...valid.dashboard, sections:{...sections,vehicle:named},
+          journal:[{label:'Vessel',value:raw,time:'2026-01-01T00:00:00Z'}]}});
+        for (const id of ['overview-ship','flight-subtitle','recent-events','entries']) {
+          check(document.getElementById(id).textContent.includes('RSI Aurora Mk II'), 'ship name in ' + id);
+        }
+        check(named.name===raw,'preserve the raw entity name');
+        check(displayShipName('Training vessel','Training freighter')==='Training vessel','custom name');
+        check(displayShipName('', 'ORIG_890_Jump')==='Origin 890 Jump','class-only numeric model');
+        check(displayShipName('NEW_Model_42','NEW_Model_42')==='NEW Model 42','unknown make and numeric variant');
+        check(displayEventValue({category:'Travel',value:raw+' · OUTPOST_123456'})===
+              'RSI Aurora Mk II · OUTPOST_123456','preserve travel destination');
+        check(displayShipName('AEGS_Vanguard_Sentinel_PU_AI_CRIM')==='Aegis Vanguard Sentinel','AI ship variant');
         for (const [value, state] of [[null,'unavailable'], ['Off','false'], ['On','true']]) {
           const vehicle = {...sections.vehicle, power:{Engines:value}};
           displaySample({...valid, dashboard:{...valid.dashboard, sections:{...sections, vehicle}}});
@@ -112,13 +147,15 @@ document.addEventListener('DOMContentLoaded', () => {
         displaySample(valid);
         check(!document.getElementById('oxygen-gauge').hidden && document.getElementById('oxygen-arc').getAttribute('visibility') === 'visible','fresh gauge update');
       }
-      document.querySelector('[data-page="flight"]').click();
+      document.querySelector('#systems .back').click();
+      document.querySelector('[data-go="flight"]').click();
       document.querySelector('[data-window="60"]').click();
       check(document.querySelector('[data-window="60"]').getAttribute('aria-pressed')==='true','history range');
       check(document.querySelector('#recent-events time') && !document.querySelector('#flight img'), 'recent events');
       document.querySelector('#open-log').click();
       check(!document.querySelector('#log').hidden, 'open Event Log');
-      document.querySelector('[data-page="systems"]').click();
+      document.querySelector('#log .back').click();
+      document.querySelector('[data-go="systems"]').click();
       function verifyLight(label, state, exact, background) {
         const led = [...document.querySelectorAll('#sys-config .indicator-light')].find(node=>node.title.startsWith(label + ':'));
         check(led && led.dataset.state === state && led.title.includes(exact), label + ' state');
@@ -151,8 +188,10 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('source').click();
       check(document.getElementById('feed-dialog').open && document.getElementById('diag-fields').rows.length,
             'feed indicator opens diagnostics');
+      document.getElementById('feed-dialog').close();
+      document.querySelector('[data-page="sessions"]').click();
       await document.getElementById('record-start').onclick();
-      check(!document.getElementById('recording-lamp').hidden, 'recording indicator');
+      check(!document.getElementById('recording-lamp').hidden && !document.getElementById('quick-mark').hidden, 'global recording actions');
       document.getElementById('mark-label').value = 'Before disconnect';
       await document.getElementById('record-mark').onclick();
       await document.getElementById('record-stop').onclick();
@@ -160,6 +199,11 @@ document.addEventListener('DOMContentLoaded', () => {
       await document.getElementById('record-open').onclick();
       check(latest.mode === 'replay' && !document.getElementById('replay-tools').hidden, 'open saved replay');
       check(document.getElementById('replay-marks').options[1].textContent.includes('Before disconnect'), 'bookmark available');
+      check(!document.querySelector('#review').hidden && currentPage === 'sessions','review in Sessions');
+      const marker = [...document.querySelectorAll('#timeline-list button')].find(b=>b.textContent.includes('Before disconnect'));
+      check(marker && marker.textContent.includes('Before disconnect'), 'timeline marker');
+      await marker.onclick();
+      check(!playback.playing, 'marker seeks then pauses');
       await document.getElementById('replay-play').onclick();
       const seek = document.getElementById('replay-seek');
       seek.value = seek.max;
@@ -174,6 +218,31 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (error) { output.textContent=error.message; }
   }
   window.addEventListener('load',inspect,{once:true});
+});
+"""
+
+
+TABLET_SCRIPT = """
+window.addEventListener('load', async () => {
+  const output = document.createElement('output');
+  output.id = 'qa-result';
+  document.body.append(output);
+  try {
+    if (currentPage !== 'controls') throw Error('Shared Controls link');
+    await refresh();
+    if (!tablet || document.querySelector('#state-gear').textContent !== 'Gear down') throw Error('Tablet telemetry');
+    for (const id of ['gear-action','lights-action']) {
+      const button = document.getElementById(id), rect = button.getBoundingClientRect();
+      if (!button.disabled || rect.height < 44 || rect.top < 0 || rect.bottom > innerHeight) throw Error(id);
+    }
+    document.querySelector('[data-page="sessions"]').click();
+    if (document.querySelector('#record-start').getClientRects().length) throw Error('Exposed recording control');
+    if ((await fetch('api/recordings')).status !== 404) throw Error('Exposed library');
+    document.querySelector('#source').click();
+    if (!document.querySelector('#feed-dialog').open || document.querySelector('#diag-fields').getClientRects().length)
+      throw Error('Display diagnostics permissions');
+    output.textContent='PASS';
+  } catch (error) { output.textContent=error.message; }
 });
 """
 
@@ -213,24 +282,47 @@ def main():
                 body = body.replace(b'</body>', b'<script src="/qa.js"></script></body>')
             super().send(code, body, content_type)
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), BrowserCheck) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+    class TabletCheck(DisplayHandler):
+        def do_GET(self):
+            # The browser connects over loopback in this test. Emulate the paired private peer.
+            self.client_address = ('192.168.1.20', self.client_address[1])
+            if self.path == '/test/qa.js':
+                return self.send(200, TABLET_SCRIPT.encode(), 'text/javascript')
+            super().do_GET()
+
+        def send(self, code, body, content_type='application/json'):
+            if self.path == '/test/' and isinstance(body, bytes):
+                body = body.replace(b'</body>', b'<script src="qa.js"></script></body>')
+            super().send(code, body, content_type)
+
+    def render(url, width, height):
+        with tempfile.TemporaryDirectory() as profile:
+            result = subprocess.run([browser, '--headless', '--disable-gpu', '--no-first-run',
+                    '--disable-background-networking', '--hide-scrollbars', '--user-data-dir=' + profile,
+                    f'--window-size={width},{height}', '--virtual-time-budget=7000', '--dump-dom',
+                    url], capture_output=True, timeout=45)
+        match = re.search(r'<output id="qa-result">([^<]*)</output>', result.stdout.decode(errors='replace'))
+        verdict = html.unescape(match[1]) if match else 'browser did not return the test result'
+        if result.returncode or verdict != 'PASS':
+            sys.exit(f'{width}x{height}: {verdict}')
+        print(f'{width}x{height}: passed')
+
+    with recordings, ThreadingHTTPServer(('127.0.0.1', 0), BrowserCheck) as server, \
+            ThreadingHTTPServer(('127.0.0.1', 0), TabletCheck) as display:
+        display.state = state
+        display.authority = f'127.0.0.1:{display.server_port}'
+        display.token = 'test'
+        for listener in (server, display):
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
         try:
-            for width, height in [(1440, 940), (390, 844)]:
+            for width, height in [(1440, 940), (390, 844), (1024, 600)]:
                 state.ingest(sample('Approach', 0))
-                with tempfile.TemporaryDirectory() as profile:
-                    result = subprocess.run([browser, '--headless', '--disable-gpu', '--no-first-run',
-                            '--disable-background-networking', '--hide-scrollbars', '--user-data-dir=' + profile,
-                            f'--window-size={width},{height}', '--virtual-time-budget=7000', '--dump-dom',
-                            f'http://127.0.0.1:{server.server_port}/'], capture_output=True, timeout=45)
-                match = re.search(r'<output id="qa-result">([^<]*)</output>', result.stdout.decode(errors='replace'))
-                verdict = html.unescape(match[1]) if match else 'browser did not return the test result'
-                if result.returncode or verdict != 'PASS':
-                    sys.exit(f'{width}x{height}: {verdict}')
-                print(f'{width}x{height}: passed')
+                render(f'http://127.0.0.1:{server.server_port}/', width, height)
+            state.ingest(sample('Approach', 0))
+            render(f'http://{display.authority}/test/#controls', 1024, 600)
         finally:
             server.shutdown()
-            recordings.cleanup()
+            display.shutdown()
 
 
 if __name__ == '__main__':

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.Net.Http;
 using System.Reflection;
 using System.Security;
 using System.Text;
@@ -20,6 +21,11 @@ internal sealed class TrayContext : ApplicationContext
     private readonly ContextMenuStrip menu = new ContextMenuStrip();
     private readonly ToolStripMenuItem status = new ToolStripMenuItem();
     private readonly ToolStripMenuItem startup = new ToolStripMenuItem("Start with Windows");
+    private readonly ToolStripMenuItem updates = new ToolStripMenuItem("Check for updates…");
+    private readonly CancellationTokenSource updateLifetime = new CancellationTokenSource();
+    private DateTime nextUpdateCheck = DateTime.UtcNow.AddSeconds(5);
+    private Updates.Release available;
+    private bool checkingUpdate;
     private readonly ToolStripMenuItem mode = new ToolStripMenuItem();
     private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
     private readonly Icon icon;
@@ -54,6 +60,9 @@ internal sealed class TrayContext : ApplicationContext
         mode.Click += delegate { if (!stopping) SwitchReader(!demo, demo ? Launcher.FindGame() : null); };
         menu.Items.Add("Restart reader", null, delegate { if (!stopping) RestartReader(); });
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(updates);
+        updates.ToolTipText = "Installed version " + Updates.InstalledVersion;
+        updates.Click += delegate { CheckUpdates(true); };
         menu.Items.Add(startup);
         startup.Click += delegate { ToggleStartup(); };
         menu.Opening += delegate {
@@ -104,6 +113,72 @@ internal sealed class TrayContext : ApplicationContext
     private void ShowError(string text)
     {
         MessageBox.Show(text, "SC Cockpit", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    private async void CheckUpdates(bool requested)
+    {
+        if (checkingUpdate || quitting) return;
+        checkingUpdate = true;
+        nextUpdateCheck = DateTime.UtcNow.AddDays(1);
+        updates.Enabled = false;
+        updates.Text = "Checking for updates…";
+        try
+        {
+            using (HttpClient client = Updates.Client())
+            {
+                var release = await Updates.Latest(client, updateLifetime.Token);
+                var asset = Updates.Select(release, Updates.InstalledVersion);
+                if (quitting) return;
+                bool newlyAvailable = available == null || available.Tag != release.Tag;
+                available = asset == null ? null : release;
+                if (asset == null)
+                {
+                    if (requested) MessageBox.Show("Installed: " + Updates.InstalledVersion +
+                        "\nLatest stable release: " + release.Tag + "\nYou are up to date.",
+                        "SC Cockpit updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                if (!requested)
+                {
+                    if (newlyAvailable) tray.ShowBalloonTip(8000, "SC Cockpit update available",
+                        "Choose Download " + release.Tag + " in the tray menu.", ToolTipIcon.Info);
+                    return;
+                }
+                if (MessageBox.Show("Download " + asset.Name + " from the GitHub release " + release.Tag +
+                    "?\nInstalled: " + Updates.InstalledVersion, "SC Cockpit updates",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+
+                updates.Text = "Downloading " + release.Tag + "…";
+                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                             "SC-Cockpit", "updates");
+                string file;
+                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(updateLifetime.Token))
+                {
+                    timeout.CancelAfter(TimeSpan.FromMinutes(10));
+                    file = await Updates.Download(client, release, Updates.InstalledVersion, folder, timeout.Token);
+                }
+                if (quitting) return;
+                string install = asset.Name.EndsWith(".zip") ? "Extract the ZIP into your app folder." :
+                    "Replace your current EXE with the downloaded file, keeping its original location and name.";
+                MessageBox.Show("Verified download saved to\n" + file + "\n\nTo install, quit SC Cockpit. " +
+                    install + " Then start the updated app.", "SC Cockpit updates", MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                Process.Start("explorer.exe", "/select,\"" + file + "\"");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (requested && !quitting) ShowError("Update check or download failed. " + ex.Message);
+        }
+        finally
+        {
+            checkingUpdate = false;
+            if (!quitting)
+            {
+                updates.Text = available == null ? "Check for updates…" : "Download " + available.Tag + "…";
+                updates.Enabled = true;
+            }
+        }
     }
 
     private void StartReader()
@@ -174,6 +249,7 @@ internal sealed class TrayContext : ApplicationContext
             else { readerStatus = "Reader stopped"; preferredPort = 0; }
         }
         if (stopping || quitting) return;
+        if (DateTime.UtcNow >= nextUpdateCheck) CheckUpdates(false);
         if (!demo && reader != null && DateTime.UtcNow >= nextDiscovery)
         {
             nextDiscovery = DateTime.UtcNow.AddSeconds(15);
@@ -240,6 +316,7 @@ internal sealed class TrayContext : ApplicationContext
     private void Quit()
     {
         quitting = true;
+        updateLifetime.Cancel();
         if (reader == null) { ExitThread(); return; }
         menu.Enabled = false;
         tray.Text = "SC Cockpit · Closing reader";

@@ -9,6 +9,8 @@ import time
 import uuid
 import zlib
 from datetime import datetime
+from contextlib import closing
+from functools import lru_cache
 
 SUFFIX = '.screc'
 NAME = re.compile(r'session-\d{8}-\d{6}-[0-9a-f]{8}\.screc')
@@ -95,14 +97,22 @@ class Recordings:
             raise
         return name
 
-    def replay(self, name, position, stale_after):
+    def saved_path(self, name):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError('Select a saved recording')
-        if not math.isfinite(position):
-            raise ValueError('Invalid replay position')
         path = self.directory / name
         if not path.is_file():
             raise ValueError('Recording not found')
+        return path
+
+    def timeline(self, name):
+        path = self.saved_path(name)
+        return recorded_events(path, path.stat().st_mtime_ns)
+
+    def replay(self, name, position, stale_after):
+        if not math.isfinite(position):
+            raise ValueError('Invalid replay position')
+        path = self.saved_path(name)
         db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
         try:
             metadata = json.loads(db.execute('SELECT data FROM metadata').fetchone()[0])
@@ -121,6 +131,30 @@ class Recordings:
         sample['mode'] = 'replay'
         sample['replay'] = dict(file=name, position=position, duration=duration, bookmarks=marks)
         return sample
+
+
+@lru_cache(maxsize=4)
+def recorded_events(path, modified):
+    """Index existing immutable snapshots once, using the first recorded offset of each transition."""
+    events = []
+    seen = set()
+    previous = None
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+        for at, blob in db.execute('SELECT at,data FROM samples ORDER BY at,rowid'):
+            journal = json.loads(zlib.decompress(blob)).get('dashboard', {}).get('journal') or []
+            if journal == previous:
+                continue
+            for entry in reversed(journal):
+                if not isinstance(entry, dict) or not isinstance(entry.get('label'), str) or 'value' not in entry:
+                    continue
+                key = json.dumps(entry, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    # The initial snapshot can include events from before recording began.
+                    if previous is not None:
+                        events.append((at, entry))
+            previous = journal
+    return events
 
 
 def advance(sample, elapsed, stale_after):

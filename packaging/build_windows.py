@@ -6,6 +6,7 @@ import hashlib
 import io
 from pathlib import Path, PurePosixPath
 import os
+import re
 import subprocess
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -47,6 +48,7 @@ def include_wheels(output, site, prefix):
 
 def build(args):
     framework = args.framework
+    args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as temp:
         stage = Path(temp)
         exe = stage / 'SC Cockpit.exe'
@@ -54,6 +56,12 @@ def build(args):
         single = args.output.suffix.lower() == '.exe'
         prefix = '' if single else FOLDER
         refs = ['mscorlib.dll', 'System.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll']
+        if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-(?:alpha|beta|rc)\.[0-9]+)?', args.version):
+            raise ValueError('Expected a release version such as 1.2.0 or 1.2.0-beta.1.')
+        version_file = stage / 'Version.cs'
+        version_file.write_text('[assembly: System.Reflection.AssemblyInformationalVersion("' + args.version + '")]\n'
+                                '[assembly: System.Reflection.AssemblyFileVersion("' + args.version.split('-')[0] + '.0")]\n')
+        refs.extend(['System.Net.Http.dll', 'System.Runtime.Serialization.dll', 'System.Xml.dll', 'System.Core.dll'])
         flags = []
         if single:
             refs.extend(['System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll'])
@@ -63,7 +71,7 @@ def build(args):
             subprocess.run(compiler + ['/nologo', '/noconfig', '/nostdlib+', '/optimize+', '/target:winexe', '/platform:x64',
                            '/win32icon:' + str(PACK / 'cockpit.ico'),
                            '/resource:' + str(PACK / 'cockpit.ico') + ',SC.Cockpit.Icon', '/out:' + str(exe)] + ['/reference:' + str(framework / dll) for dll in refs] +
-                           flags + [str(PACK / 'Launcher.cs'), str(PACK / 'TrayContext.cs')], check=True)
+                           flags + [str(PACK / 'Launcher.cs'), str(PACK / 'TrayContext.cs'), str(PACK / 'Updates.cs'), str(version_file)], check=True)
 
         archive = stage / 'release.zip'
         with ZipFile(archive, 'w', ZIP_DEFLATED) as output, ZipFile(args.runtime_zip) as runtime:
@@ -100,10 +108,11 @@ def build(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', default='1.2.0-beta.1', help='Installed version for release update checks')
     parser.add_argument('--runtime-zip', type=Path, required=True)
     parser.add_argument('--site-packages', type=Path, required=True)
     parser.add_argument('--framework', type=Path, default=Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Microsoft.NET/Framework64/v4.0.30319')
     parser.add_argument('--csc', type=Path, help='Optional Roslyn compiler executable or SDK csc.dll')
-    parser.add_argument('--output', type=Path, default=ROOT.parent / 'SC-Cockpit-Windows-x64.exe',
+    parser.add_argument('--output', type=Path, default=ROOT / 'dist' / 'SC-Cockpit-Windows-x64.exe',
                         help='Single-file .exe (default) or portable .zip')
     build(parser.parse_args())

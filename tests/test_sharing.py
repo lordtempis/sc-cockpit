@@ -39,7 +39,7 @@ class SharingTests(unittest.TestCase):
         self.assertIn(b'data-tablet', html)
         for route in ('app.js', 'style.css', 'api/state'):
             self.assertEqual(self.view(route)[0], 200)
-        for route in ('api/share', 'api/recordings', 'api/replay', 'share.js', 'api/share/qr'):
+        for route in ('api/share', 'api/recordings', 'api/replay', 'api/recording-events', 'share.js', 'api/share/qr'):
             self.assertEqual(self.view(route)[0], 404)
         for route in ('api/share', 'api/rules', 'api/scenario', 'api/recording'):
             self.assertEqual(self.view(route, post={'action': 'stop'})[0], 405)
@@ -88,6 +88,9 @@ class SharingTests(unittest.TestCase):
         link = json.loads(manage(post=start, origin=origin)[1])['url']
         self.assertTrue(link.startswith('http://' + self.host + '/'))
         self.assertIn(b'<svg', manage('api/share/qr')[1])
+        with patch('cockpit.qr_svg', return_value=b'<svg/>') as qr:
+            self.assertEqual(manage('api/share/qr?view=flight')[0], 200)
+            qr.assert_called_once_with(link + '#flight')
         self.assertEqual(json.loads(manage(post=start, origin=origin)[1])['url'],link)
         self.assertEqual(listener.call_count, 1)
         running = share.server

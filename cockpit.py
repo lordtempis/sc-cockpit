@@ -382,9 +382,11 @@ def handler_for(state, sharing=None):
                 return self.send(200, sample)
             if path == '/api/recordings':
                 return self.send(200, state.recordings.files())
-            if path == '/api/replay':
+            if path in ('/api/replay', '/api/recording-events'):
                 try:
                     query = parse_qs(urlparse(self.path).query)
+                    if path == '/api/recording-events':
+                        return self.send(200, state.recordings.timeline(query.get('file', [''])[0]))
                     result = state.recordings.replay(query.get('file', [''])[0],
                                                      float(query.get('at', ['0'])[0]), STALE_AFTER)
                     return self.send(200, result)
@@ -395,6 +397,9 @@ def handler_for(state, sharing=None):
             if sharing and path == '/api/share/qr':
                 url = sharing.status()['url']
                 if url:
+                    view = parse_qs(urlparse(self.path).query).get('view', [''])[0]
+                    if view in ('controls', 'flight'):
+                        url += '#' + view
                     return self.send(200, qr_svg(url), 'image/svg+xml')
                 return self.send(404, {'error': 'Sharing is off'})
             if sharing and path in ('/share', '/share.js'):

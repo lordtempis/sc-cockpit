@@ -66,6 +66,10 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(restored['diagnostics']['fields']['vehicle.flight.speed'], [0, 'native · unverified', 1, 'fresh'])
         self.assertEqual(restored['frame']['vehicle']['state']['power']['engines'], False)
         self.assertEqual(offline.snapshot()['dashboard']['feed'], 'waiting')
+        timeline = self.files.timeline(name)
+        offsets = [at for at, event in timeline if event['label'] == 'Feed' and event['value'] == 'Disconnected']
+        self.assertEqual(offsets, [10])
+        self.assertEqual(seek(offsets[0])['dashboard']['feed'], 'disconnected')
         self.assertEqual(seek(100)['replay']['position'],14)
         with self.assertRaises(ValueError):
             seek(float('nan'))

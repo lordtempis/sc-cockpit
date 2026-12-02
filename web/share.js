@@ -9,6 +9,8 @@ try {
   const theme = localStorage.getItem('sc-cockpit.theme');
   if (['light','dark'].includes(theme)) document.documentElement.dataset.theme = theme;
 } catch {}
+const requestedView = new URLSearchParams(location.search).get('view');
+const view = ['controls','flight'].includes(requestedView) ? requestedView : '';
 function show(state) {
   const previous = address.value;
   address.replaceChildren(...state.addresses.map(ip => new Option(ip,ip)));
@@ -19,9 +21,9 @@ function show(state) {
   start.disabled = !address.value;
   stop.disabled = false;
   element('share-link-panel').hidden = !state.url;
-  url.value = state.url || '';
+  url.value = state.url ? state.url + (view ? '#' + view : '') : '';
   const qr = element('share-qr');
-  if (state.url) qr.src = '/api/share/qr?' + Date.now();
+  if (state.url) qr.src = '/api/share/qr?view=' + view + '&t=' + Date.now();
   else qr.removeAttribute('src');
   statusLine.textContent = state.url ? 'Sharing is on. Stopping sharing expires this link.'
     : address.value ? 'Sharing is off.' : 'No private IPv4 address found. Connect the PC to your home network and reload.';

@@ -3,8 +3,6 @@ const names = {health:'Health',oxygen:'Oxygen',hunger:'Nutrition',thirst:'Hydrat
 const $ = id => document.getElementById(id);
 const tablet = document.documentElement.hasAttribute('data-tablet');
 if (tablet) {
-  $('source').disabled = true;
-  $('source').removeAttribute('aria-haspopup');
   $('source').title = 'Read-only network display';
   $('mode').textContent = 'TABLET DISPLAY';
 }
@@ -40,7 +38,25 @@ $('enable-audio').onclick=async()=>{try{await enableAudio();if(latest?.active.le
 $('test-audio').onclick=async()=>{try{await enableAudio();if(muted){$('save-status').textContent='Unmute to test audio.';return;}sound('Cockpit audio check.');}catch(e){$('save-status').textContent=e.message;}};
 $('mute').onclick=()=>{muted=!muted;pendingVoice=null;window.speechSynthesis?.cancel();audioStatus();};
 $('volume').oninput=e=>{volume=Number(e.target.value)/100;$('volume-value').textContent=`${e.target.value}%`;};
-$('fullscreen').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{$('save-status').textContent='Full screen unavailable.';}};
+$('fullscreen').disabled = !document.fullscreenEnabled;
+$('fullscreen').onclick = async () => {
+  try { await document.documentElement.requestFullscreen(); }
+  catch { $('input-help').textContent = 'Full screen unavailable. Game input is unavailable in this build.'; }
+};
+$('exit-fullscreen').onclick = () => document.exitFullscreen();
+document.addEventListener('fullscreenchange', () => {
+  $('exit-fullscreen').hidden = !document.fullscreenElement;
+  $('fullscreen').hidden = !!document.fullscreenElement;
+});
+for (const button of document.querySelectorAll('[data-panel]')) {
+  button.onclick = () => {
+    for (const choice of document.querySelectorAll('[data-panel]')) {
+      const active = choice === button;
+      choice.setAttribute('aria-pressed', String(active));
+      $('panel-' + choice.dataset.panel).hidden = !active;
+    }
+  };
+}
 $('rules').onsubmit=async e=>{
   e.preventDefault();if (playback) return;const rules={};
   for(const key of Object.keys(names))rules[key]={enabled:$(`enabled-${key}`).checked,threshold:Number($(`threshold-${key}`).value)};
@@ -58,7 +74,7 @@ function warnAudio(data){
   }
 }
 
-const pageTitles = {overview:'Overview', player:'Player', flight:'Flight Deck', systems:'Ship Systems', log:'Event Log'};
+const pageTitles = {overview:'Overview', controls:'Controls', operations:'Operations', sessions:'Sessions', player:'Player', flight:'Flight Deck', systems:'Ship Systems', log:'Event Log'};
 let currentPage = 'overview';
 let historySeconds = 30;
 let dashboard = null;
@@ -92,20 +108,38 @@ systemTheme.addEventListener('change', applyTheme);
 applyTheme();
 
 function setPage(page) {
+  if (!Object.hasOwn(pageTitles, page)) page = 'overview';
   currentPage = page;
+  for (const id of Object.keys(pageTitles)) $(id).hidden = id !== page;
+  const parent = ['player','flight','systems','log'].includes(page) ? 'overview' : page;
   for (const button of document.querySelectorAll('[data-page]')) {
-    const selected = button.dataset.page === page;
-    $(button.dataset.page).hidden = !selected;
+    const selected = button.dataset.page === parent;
     button.setAttribute('aria-pressed',String(selected));
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
   document.title = pageTitles[page] + ' · SC Cockpit';
-  if (page === 'flight') drawHistory();
+  if (page === 'sessions' && !tablet && !playback) loadRecordings().catch(showSessionError);
+  const chartHost = page === 'sessions' && playback ? $('review-chart') : $('flight-chart');
+  if ($('history-panel').parentNode !== chartHost) chartHost.append($('history-panel'));
+  drawHistory();
 }
-for (const button of document.querySelectorAll('[data-page]')) {
-  button.addEventListener('click', () => setPage(button.dataset.page));
+function navigate(page) {
+  if (location.hash !== '#' + page) history.pushState(null, '', '#' + page);
+  setPage(page);
+  window.scrollTo(0, 0);
+  const title = $(page).querySelector('h1');
+  title.tabIndex = -1;
+  title.focus({preventScroll:true});
 }
+for (const button of document.querySelectorAll('[data-page], [data-go]')) {
+  button.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate(button.dataset.page || button.dataset.go);
+  });
+}
+window.addEventListener('hashchange', () => setPage(location.hash.slice(1)));
 for (const button of document.querySelectorAll('[data-window]')) {
   button.addEventListener('click', () => {
     historySeconds = Number(button.dataset.window);
@@ -142,7 +176,12 @@ function light(label, exact, trueStates, freshness='') {
   node.setAttribute('aria-label', description);
   node.title = description;
   node.tabIndex = 0;
-  return node;
+  const result = document.createElement('span');
+  result.className = 'state-reading';
+  const caption = textNode('span', known ? exact : 'Unavailable');
+  caption.setAttribute('aria-hidden','true');
+  result.append(node, caption);
+  return result;
 }
 function condition(label, exact, trueStates=['On'], freshness='') {
   // The section stamp carries the changing age. Keep focused lights stable as it ticks.
@@ -244,7 +283,7 @@ function gauge(id, value, freshness) {
   arc.setAttribute('visibility', value > 0 ? 'visible' : 'hidden');
 }
 function drawHistory() {
-  if (currentPage !== 'flight') return;
+  if (currentPage !== 'flight' && !(currentPage === 'sessions' && playback)) return;
   const canvas = $('history');
   const width = canvas.clientWidth || 280, height = 130;
   const scale = window.devicePixelRatio || 1;
@@ -275,6 +314,42 @@ function drawHistory() {
   ctx.stroke();
 }
 window.addEventListener('resize',drawHistory);
+// Format labels only. The reader keys ship changes and history by the full entity ID.
+const shipMakes = new Map(Object.entries({
+  AEGS:'Aegis', ANVL:'Anvil', ARGO:'Argo', BANU:'Banu', CNOU:'Consolidated Outland',
+  CRUS:'Crusader', DRAK:'Drake', ESPR:'Esperia', GAMA:'Gatac', GRIN:'Greycat',
+  KRIG:'Kruger', MISC:'MISC', MIRAI:'Mirai', ORIG:'Origin', RSI:'RSI',
+  TMBL:'Tumbril', VNCL:'Vanduul'
+}));
+const shipModels = new Map(Object.entries({
+  CRUS_Starfighter_Inferno:'Ares Inferno', CRUS_Starfighter_Ion:'Ares Ion',
+  ANVL_Hornet_F7C:'F7C Hornet'
+}));
+function displayShipName(name, className) {
+  const raw = (typeof name === 'string' && name.trim()) ||
+              (typeof className === 'string' && className.trim()) || '';
+  const identifier = /^([A-Z][A-Z0-9]+)_(.+)$/.exec(raw);
+  if (!identifier) return raw; // Custom names and human-readable labels.
+  let modelKey = raw;
+  if (className && raw.startsWith(className + '_') && /^\d+$/.test(raw.slice(className.length + 1))) {
+    modelKey = className;
+  } else if (raw !== className) {
+    modelKey = raw.replace(/_\d{6,}$/, '');
+  }
+  modelKey = modelKey.replace(/_(?:PU_AI|AI_Super)_.+$/, '');
+  const model = shipModels.get(modelKey) || modelKey.slice(identifier[1].length + 1)
+    .replace(/_/g, ' ').replace(/\bMk[ -]?(1|2|3|4|5)\b/gi, (_, n) => 'Mk ' + ['I','II','III','IV','V'][n-1]);
+  return (shipMakes.get(identifier[1]) || identifier[1]) + ' ' + model;
+}
+function displayEventValue(entry) {
+  if (entry.label === 'Vessel') return displayShipName(entry.value);
+  if (entry.category === 'Travel' || entry.label === 'Ship kill credited to you') {
+    // Only the first segment is a vessel. Destinations and damage causes are verbatim.
+    const [ship, ...details] = entry.value.split(' · ');
+    return [displayShipName(ship), ...details].join(' · ');
+  }
+  return entry.value;
+}
 function renderLog() {
   const monitor = dashboard?.kill_monitor;
   const report = [];
@@ -305,7 +380,7 @@ function renderLog() {
     summary.push(['Ship kills credited to you',activity.kills]);
     if (activity.last_kill) {
       const kill = activity.last_kill;
-      summary.push(['Latest ship kill',kill.ship,'',kill.cause + ' · ' + new Date(kill.time).toLocaleTimeString()]);
+      summary.push(['Latest ship kill',displayShipName(kill.ship),'',kill.cause + ' · ' + new Date(kill.time).toLocaleTimeString()]);
     }
     for (const [key,zone] of Object.entries(activity.zones)) {
       const when = 'Last reported · ' + new Date(zone.time).toLocaleTimeString();
@@ -326,6 +401,7 @@ function renderLog() {
   renderEvents('entries', journal.filter(event => (!category || event.category === category) &&
     (!$('warn-filter').checked || event.warning)));
   renderEvents('recent-events', journal.slice(0, 3));
+  renderEvents('overview-events', journal.slice(0, 3));
 }
 function renderEvents(id, entries) {
   const signature = JSON.stringify(entries);
@@ -340,13 +416,13 @@ function renderEvents(id, entries) {
       assistLabels.includes(entry.label) ? [entry.label + ' active',['On']] :
       warnings.includes(entry.label) ? [warningLabel(entry.label) + ' active',warningStates] : null);
     line.append(stamp,textNode('strong',indicator ? indicator[0] : entry.label),
-      indicator ? light(indicator[0], entry.value, indicator[1]) : textNode('span',entry.value));
+      indicator ? light(indicator[0], entry.value, indicator[1]) : textNode('span',displayEventValue(entry)));
     if (entry.warning) line.className='warning';
     return line;
   });
   $(id).replaceChildren(...(lines.length ? lines : [textNode('li','No matching events yet')]));
 }
-$('open-log').onclick=()=>setPage('log');
+$('open-log').onclick=()=>navigate('log');
 $('warn-filter').onchange=renderLog;
 $('event-category').onchange=renderLog;
 async function changeScenario(value) {
@@ -360,7 +436,6 @@ $('pause').onclick=()=>changeScenario(dashboard?.feed === 'paused' ? 'Resume' : 
 $('source').onclick = () => {
   $('feed-dialog').showModal();
   if (latest) renderDiagnostics(latest);
-  loadRecordings().catch(showSessionError);
 };
 const configuration = {
   gear:['Gear deployed',['Deployed']], vtol:['VTOL deployed',['Deployed']],
@@ -418,7 +493,7 @@ function render(data) {
   const inShip = !['On foot','EVA'].includes(a.context);
   const v = reportedReadings(sections.vehicle, inShip ? known.vehicle : {});
   const w = reportedReadings(sections.weapons, inShip ? known.weapons : {});
-  const shipName = v.name || v.class || (['On foot','EVA'].includes(a.context) ? 'No active ship' : 'Awaiting vessel telemetry');
+  const shipName = displayShipName(v.name, v.class) || (['On foot','EVA'].includes(a.context) ? 'No active ship' : 'Awaiting vessel telemetry');
   $('flight-subtitle').textContent = $('overview-ship').textContent = shipName;
   const actorStatus = sectionStatus(data,'actor'), shipStatus = sectionStatus(data,'vehicle');
   const weaponStatus = sectionStatus(data,'weapons');
@@ -459,6 +534,28 @@ function render(data) {
   telemetryRows('reserves',[['Hydrogen fuel',hydrogen ?? f.hydrogen_fuel,hydrogen != null ? '%' : '',hydrogenNote],
     ['Quantum fuel',demo || quantum == null ? quantum : String(quantum),demo?'%':'',quantumNote],
     ['Boost reserve',demo ? f.boost_percent : f.boost,demo?'%':'',demo?'Simulated':'Native reading']]);
+  for (const link of document.querySelectorAll('.live-share')) link.hidden = replay;
+  $('input-help').textContent = replay ? 'Replay is read-only. States below come from this recording.' :
+    tablet ? 'This paired display is read-only. Game input is unavailable.' :
+    'Game input is unavailable in this build. States below come from telemetry.';
+  $('control-ship').textContent = shipName;
+  $('control-seat').textContent = [a.context, a.role].filter(Boolean).join(' · ') || 'Seat unavailable';
+  $('gear-action').textContent = c.gear === 'Deployed' ? 'Retract gear' : 'Deploy gear';
+  $('lights-action').textContent = c.lights === 'On' ? 'Turn lights off' : 'Turn lights on';
+  $('state-gear').textContent = ({Deployed:'Gear down', Retracted:'Gear up'})[c.gear] || c.gear || 'Gear state unavailable';
+  for (const [key, value] of Object.entries({lights:c.lights, vtol:c.vtol, engines:v.power?.Engines, doors:c.doors, locks:c.locks})) {
+    $('state-' + key).textContent = value ?? 'State unavailable';
+  }
+  $('control-age').textContent = shipStatus;
+  const missions = dashboard.activity?.missions || [];
+  const objective = missions.flatMap(m => m.objectives || [])[0] || missions[0]?.name;
+  $('local-objective').textContent = objective ? 'Local contract · ' + objective : '';
+  const alerts = [...data.active.map(k => names[k] + ' low'), ...Object.entries(v.annunciators || {})
+    .filter(([,value]) => warningStates.includes(value)).map(([key,value]) => key + ' · ' + value)];
+  $('overview-warnings').hidden = alerts.length === 0;
+  $('overview-warnings').textContent = (shipStatus.startsWith('Last known') ? 'Last known warnings · ' : 'Warnings · ') + alerts.join(' / ');
+  if (playback) $('review-freshness').textContent = 'Player · ' + actorStatus + ' / Flight · ' + shipStatus;
+  if (playback) rows('review-readings', [['Health',a.health,'%'],['Oxygen',a.oxygen,'%'],['Speed',f.speed,demo?'m/s':''],['Vessel',shipName]], true);
   const configRow = key => condition(configuration[key][0],c[key],configuration[key][1],shipStatus);
   telemetryRows('flight-config',['gear','vtol','doors','lights'].map(configRow));
   telemetryRows('sys-config',Object.keys(configuration).map(configRow));
@@ -493,8 +590,9 @@ function render(data) {
     else { pendingVoice=null; window.speechSynthesis?.cancel(); }
   }
   $('history-panel').hidden = f.speed === undefined && !dashboard.history?.some(([, speed]) => Number.isFinite(speed));
-  drawHistory(); renderLog();
   if (!tablet) renderSession(data);
+  else if ($('feed-dialog').open) renderDiagnostics(data);
+  drawHistory(); renderLog();
 }
 function displaySample(sample) {
   try {
@@ -513,6 +611,11 @@ function seconds(value) {
   return value == null ? '—' : Number(value).toFixed(1) + ' s';
 }
 function renderDiagnostics(data) {
+  if (tablet) {
+    $('diag-metadata').textContent = ['actor','vehicle','weapons'].map(key => key + ' · ' + sectionStatus(data,key)).join(' / ') +
+      '. Detailed field diagnostics are available on the host PC.';
+    return;
+  }
   const diag = data.diagnostics;
   const meta = diag?.metadata || {};
   $('diag-metadata').textContent = [data.mode === 'replay' ? 'Replay' : data.mode === 'demo' ? 'Demo' : 'Live',
@@ -539,10 +642,15 @@ function renderDiagnostics(data) {
 function renderSession(data) {
   const recording = Boolean(data.recording);
   $('recording-lamp').hidden = !recording;
+  $('quick-mark').hidden = !recording;
+  if (!recording) $('bookmark-notice').textContent = '';
+  $('review').hidden = !playback;
+  $('record-library').hidden = !!playback;
   $('record-start').disabled = recording || !!playback;
   $('record-mark').disabled = $('record-stop').disabled = !recording || !!playback;
   $('record-open').disabled = recording || !$('record-files').value;
   $('replay-tools').hidden = !playback;
+  if (playback) $('review-file').textContent = playback.file;
   if (data.recording) $('recording-lamp').title = data.recording;
   if (data.recording_error) $('record-feedback').textContent = data.recording_error;
   if (playback && data.replay) {
@@ -556,14 +664,16 @@ function renderSession(data) {
     $('replay-seek').max = r.duration;
     if (!seeking) $('replay-seek').value = r.position;
     $('replay-time').textContent = seconds(r.position) + ' / ' + seconds(r.duration);
+    $('timeline-end').textContent = seconds(r.duration);
+    $('playhead').style.left = (r.duration ? 100*r.position/r.duration : 0) + '%';
     $('replay-return').textContent = homeMode === 'demo' ? 'Return to Demo' : 'Return to Live';
-    const signature = JSON.stringify(r.bookmarks);
+    const signature = JSON.stringify(r.bookmarks || []);
     if (markSignature !== signature) {
       $('replay-marks').replaceChildren(new Option('Jump to bookmark', ''),
-        ...r.bookmarks.map(([at,label]) => new Option(label + ' · ' + seconds(at), String(at))));
+        ...(r.bookmarks || []).map(([at,label]) => new Option(label + ' · ' + seconds(at), String(at))));
       markSignature = signature;
     }
-    $('replay-marks').disabled = !r.bookmarks.length;
+    $('replay-marks').disabled = !r.bookmarks?.length;
   }
   if ($('feed-dialog').open) renderDiagnostics(data);
 }
@@ -589,14 +699,54 @@ for (const [id, action] of [['record-start','start'],['record-stop','stop'],['re
       const result = await sessionJSON('/api/recording', {method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({action, label:$('mark-label').value})});
       $('record-feedback').textContent = {start:'Recording started.',stop:'Recording saved.',bookmark:'Bookmark added.'}[action];
-      if (action === 'bookmark') $('mark-label').value = '';
+      if (action === 'bookmark') {
+        $('mark-label').value = '';
+        $('bookmark-notice').textContent = 'Bookmark added · ' + new Date().toLocaleTimeString();
+      } else $('bookmark-notice').textContent = '';
       await refresh();
       if (action === 'stop') {
         await loadRecordings();
         $('record-files').value = result.saved;
       }
-    } catch (error) { showSessionError(error); }
+    } catch (error) {
+      showSessionError(error);
+      if (action === 'bookmark') $('bookmark-notice').textContent = error.message;
+    }
   };
+}
+$('quick-mark').onclick = () => {
+  if (!tablet && !$('record-mark').disabled) $('record-mark').click();
+};
+function putMarkers(marks, events, duration) {
+  const entries = [...marks.map(([at,label]) => [at,'Bookmark',label]),
+    ...events.map(([at,entry]) => [at,entry.label,displayEventValue(entry)])].sort((a,b) => a[0]-b[0]);
+  const list = document.createDocumentFragment(), track = document.createDocumentFragment();
+  for (const [at,kind,value] of entries) {
+    const caption = seconds(at) + ' · ' + kind + ' · ' + value;
+    const button = textNode('button', caption);
+    button.onclick = () => setPosition(at, false);
+    list.append(button);
+    const tick = document.createElement('button');
+    tick.style.left = (duration ? 100*at/duration : 0) + '%';
+    tick.className = kind === 'Bookmark' ? 'bookmark' : 'event';
+    tick.title = caption;
+    tick.setAttribute('aria-label', caption);
+    tick.onclick = button.onclick;
+    track.append(tick);
+  }
+  $('timeline-list').replaceChildren(list);
+  $('marker-buttons').replaceChildren(track);
+  $('marker-status').textContent = entries.length ? '' : 'No markers in this recording.';
+}
+async function loadTimeline(session, marks) {
+  putMarkers(marks, [], session.duration);
+  $('marker-status').textContent = 'Loading recorded events…';
+  try {
+    const events = await sessionJSON('/api/recording-events?file=' + encodeURIComponent(session.file));
+    if (playback === session) putMarkers(marks, events, session.duration);
+  } catch {
+    if (playback === session) $('marker-status').textContent = 'Recorded event timeline unavailable.';
+  }
 }
 function positionNow() {
   return playback.position + (playback.playing ? (performance.now() - playback.started) / 1000 : 0);
@@ -617,8 +767,9 @@ $('record-open').onclick = async () => {
     if (epoch !== requestEpoch) return;
     playback = {file, position:0, duration:sample.replay.duration, playing:false, started:performance.now()};
     markSignature = null;
-    $('feed-dialog').close();
+    navigate('sessions');
     displaySample(sample);
+    loadTimeline(playback, sample.replay.bookmarks || []);
   } catch (error) { showSessionError(error); } finally { openingReplay = false; }
 };
 $('replay-play').onclick = () => setPosition(positionNow() >= playback.duration ? 0 : positionNow(), !playback.playing);
@@ -635,6 +786,8 @@ $('replay-return').onclick = () => {
   playback = null;
   latest = dashboard = null;
   $('replay-tools').hidden = true;
+  $('marker-status').textContent = '';
+  navigate('overview');
   return refresh();
 };
 async function refresh() {
@@ -669,5 +822,5 @@ async function poll() {
   setTimeout(poll,500);
 }
 audioStatus();
-setPage('overview');
+setPage(location.hash.slice(1) || 'overview');
 poll();
