@@ -24,15 +24,19 @@ CREATE TABLE IF NOT EXISTS assessment(env TEXT,player TEXT,id TEXT,state TEXT,wi
 CREATE TABLE IF NOT EXISTS reset(env TEXT,player TEXT,stamp TEXT,PRIMARY KEY(env,player));
 """
 
+
 def now():
     return datetime.now(timezone.utc).isoformat()
+
 
 def key(*fields):
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
+
 def audit(db, env, player, kind, message):
     db.execute('INSERT INTO activity(stamp,env,player,kind,message) VALUES(?,?,?,?,?)',
                (now(), env, player, kind, message))
+
 
 class Store:
     def __init__(self, directory):
@@ -46,7 +50,7 @@ class Store:
                 raise ValueError('Blueprint database integrity check failed.')
             if version < 2:
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if tables and not {'event','cursor','assessment'}.issubset(tables):
+                if tables and not {'event', 'cursor', 'assessment'}.issubset(tables):
                     raise ValueError('Unrecognized database schema. Original file preserved.')
                 if tables:
                     backup = self.path.with_suffix(f'.before-v2-{key(now())[:8]}.sqlite3')
@@ -54,9 +58,12 @@ class Store:
                         db.backup(copy)
                 db.execute('PRAGMA journal_mode=WAL')
                 db.executescript('BEGIN IMMEDIATE;' + SCHEMA)
-                db.execute('CREATE TABLE IF NOT EXISTS edition_info(env TEXT,version TEXT,build TEXT,patch TEXT,PRIMARY KEY(env,version))')
+                db.execute(
+                    'CREATE TABLE IF NOT EXISTS edition_info(env TEXT,version TEXT,build TEXT,patch TEXT,PRIMARY KEY(env,version))')
                 db.execute('CREATE INDEX IF NOT EXISTS catalogue_identity ON catalogue(env,id)')
                 db.execute('PRAGMA user_version=2')
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS blueprint_detail(env TEXT,version TEXT,id TEXT,data TEXT,PRIMARY KEY(env,version,id))')
 
     @contextmanager
     def db(self):
@@ -67,19 +74,29 @@ class Store:
 
     def settings(self):
         with self.db() as db:
-            return {r[0]:json.loads(r[1]) for r in db.execute('SELECT key,value FROM setting')}
+            return {r[0]: json.loads(r[1]) for r in db.execute('SELECT key,value FROM setting')}
 
     def configure(self, **changes):
         with self.db() as db:
             db.executemany('INSERT OR REPLACE INTO setting VALUES(?,?)',
-                           [(k,json.dumps(v)) for k,v in changes.items()])
+                           [(k, json.dumps(v)) for k, v in changes.items()])
+
 
 def add_event(db, env, player, event, source, origin):
     eid = key(env, player, event['stamp'], event['name'], event.get('blueprint'), event.get('item'))
     added = db.execute('INSERT OR IGNORE INTO event VALUES(?,?,?,?,?,?,?,?,?,?,?,?,NULL)',
-                       (eid,env,player,event['stamp'],event['name'],event.get('blueprint'),event.get('item'),
-                        event.get('patch'),event.get('build'),event.get('raw'),source,origin)).rowcount
-    db.execute('INSERT OR IGNORE INTO evidence VALUES(?,?)',(eid,source))
+                       (eid, env, player, event['stamp'], event['name'], event.get('blueprint'), event.get('item'),
+                        event.get('patch'), event.get('build'), event.get('raw'), source, origin)).rowcount
+    db.execute('INSERT OR IGNORE INTO evidence VALUES(?,?)', (eid, source))
+    enriched = False
     if added:
-        audit(db,env,player,origin,event['name'])
-    return eid, bool(added)
+        audit(db, env, player, origin, event['name'])
+    elif event.get('raw'):
+        # An imported summary can arrive before its original log on another PC.
+        enriched = bool(db.execute(
+            'UPDATE event SET raw=?,source=?,origin=?,build=COALESCE(?,build),patch=COALESCE(?,patch) '
+            'WHERE id=? AND raw IS NULL',
+            (event['raw'], source, origin, event.get('build'), event.get('patch'), eid)).rowcount)
+        if enriched:
+            audit(db, env, player, 'log evidence recovered', event['name'])
+    return eid, bool(added), enriched
