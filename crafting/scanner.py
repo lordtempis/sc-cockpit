@@ -16,11 +16,16 @@ AWARD = re.compile(HEADER + r'<' + HUD + r'>\s+Added notification "(?:Received B
 PREFIXES = (b'Received Blueprint:', b'Bauplan erhalten:')
 CHUNK = 1024 * 1024
 HEADER_BUILD = re.compile(rb'BackupNameAttachment=" Build\((\d+)\)')
-HEADER_PATCH = re.compile(rb'FileVersion:\s*([0-9.]+)')
+HEADER_FILE_VERSION = re.compile(rb'FileVersion:\s*([0-9.]+)')
+
+HEADER_BRANCH = re.compile(rb'^<[^>]+> Branch: sc-(?:alpha|release)-([0-9]+(?:\.[0-9]+)+)\b')
+
 
 def location(root, env):
     path = Path(root)
-    return path if path.name.upper() == env else path / env
+    if path.name.upper() in CHANNELS:
+        return path if path.name.upper() == env else path.parent / env
+    return path / env
 
 class Scanner:
     def __init__(self, store, on_event=None):
@@ -65,7 +70,7 @@ class Scanner:
                 start = 0
                 cursor = dict(head=signature,identity=[stat.st_dev,stat.st_ino],player='unknown-'+signature,
                               label='Unidentified session '+signature[:8],build=None,patch=None,
-                              historic=stat.st_size if not old or catch_up or not live else 0,
+                              historic=stat.st_size if catch_up or not live else 0,
                               duplicates=0,parsed=0,rejected=0)
             if catch_up:
                 cursor['historic'] = stat.st_size
@@ -94,12 +99,16 @@ class Scanner:
                         m = HEADER_BUILD.search(line)
                         if m: cursor['build'] = m[1].decode()
                     elif b'FileVersion:' in line:
-                        m = HEADER_PATCH.search(line)
+                        m = HEADER_FILE_VERSION.search(line)
+                        if m: cursor['file_version'] = m[1].decode()
+                    elif b'> Branch:' in line:
+                        m = HEADER_BRANCH.match(line)
                         if m: cursor['patch'] = m[1].decode()
                     elif b'<AccountLoginCharacterStatus_Character>' in line:
                         m = LOGIN.match(line.decode('utf8','replace'))
                         if m:
                             fields = dict(s.split(' ',1) for s in m[2].split(' [',1)[0].split(' - ') if ' ' in s)
+                            if fields.get('state') not in (None,'STATE_CURRENT'): continue
                             label = fields.get('name','').strip()
                             account = fields.get('accountId','')
                             cursor['player'] = ('account-'+key(account,label.casefold()) if account.isdigit() and account!='0'
@@ -133,7 +142,7 @@ class Scanner:
                     self.on_event(db,env,matched_events)
                 db.execute('INSERT OR REPLACE INTO cursor VALUES(?,?,?)',(env,str(path),json.dumps(cursor)))
         if live:
-            self.report(player=cursor['player'],build=cursor['build'],patch=cursor['patch'])
+            self.report(player=cursor['player'],build=cursor['build'],patch=cursor['patch'],file_version=cursor.get('file_version'))
         if notifications:
             self.report(notification=notifications[-1])
         return len(block)==CHUNK
@@ -165,7 +174,7 @@ class Scanner:
                     self.wake.clear()
                 changed = (env,str(active)) != previous
                 previous = env,str(active)
-                if changed: self.report(player=None,patch=None,build=None,notification=None)
+                if changed: self.report(player=None,patch=None,build=None,file_version=None,notification=None)
                 if not root or not active.parent.is_dir():
                     self.report(status='Waiting for installation',path=str(active) if root else None)
                 else:
@@ -176,7 +185,15 @@ class Scanner:
                     self.report(path=str(active))
                     if changed or forced or time.monotonic()>=next_scan:
                         backups = active.parent/'logbackups'
-                        files = sorted((p for p in backups.iterdir() if p.suffix.lower()=='.log'),key=lambda p:p.name) if backups.is_dir() else []
+                        try:
+                            files = sorted((p for p in backups.iterdir() if p.suffix.lower()=='.log'),key=lambda p:p.name) if backups.is_dir() else []
+                            self.error_messages.pop(str(backups),None)
+                        except OSError as exc:
+                            files = []
+                            message = f'{type(exc).__name__}: {backups}'
+                            if self.error_messages.get(str(backups)) != message:
+                                self.error_messages[str(backups)] = message
+                                with self.store.db() as db: audit(db,env,'','file error',message)
                         self.report(status='Scanning history',processed=0,total=len(files)+1)
                         for i,path in enumerate([active]+files):
                             first = True

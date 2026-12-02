@@ -95,6 +95,20 @@
     const g=el('div',undefined,'craft-counts');
     for(const [k,v] of stats) {const n=el('div');n.append(el('strong',v),el('span',k));g.append(n);} parent.append(g);
   }
+  function evidence(parent,event) {
+    const box=el('details');box.append(el('summary',when(event.stamp)+' · '+event.name+' · '+(event.matched?'Matched':'Unresolved')));
+    let loaded=false;
+    box.ontoggle=async()=>{
+      if(!box.open||loaded)return;
+      try {
+        const record=await api({view:'evidence',id:event.id});loaded=true;
+        facts(box,[['Source files',record.files.join('\n')],['Evidence',record.origin],['Patch / build',(record.patch||'Unknown')+' / '+(record.build||'Unknown')],
+          ['Blueprint ID supplied',record.blueprint||'Unknown'],['Item ID supplied',record.item||'Unknown'],['Mission ID supplied',record.MissionId||'Unknown']]);
+        if(record.raw)box.append(el('pre',record.raw));
+      } catch(e){feedback.textContent=e.message;}
+    };
+    parent.append(box);
+  }
   function collection() {
     const lib=panel('Blueprint collection');
     counts(lib); lib.append(el('p','Log awards establish historical acquisition. Only manual assessments contribute to the owned count.','muted'));
@@ -129,13 +143,15 @@
     draw();
     const recent=panel('Recent acquisitions');
     if(!data.recent.length) recent.append(el('p','No acquisitions recorded for this profile.'));
-    for(const e of data.recent) recent.append(el('p',when(e.stamp)+' · '+e.name+' · '+(e.matched?'Matched':'Unresolved')));
+    for(const e of data.recent) evidence(recent,e);
     if(data.unresolved.length) {
       const p=panel('Resolve acquisitions');
       const event=select(data.unresolved.map(e=>[e.id,e.name+' · '+when(e.stamp)]));
       const target=input('search'), matches=el('select');
-      const update=()=>options(matches,data.rows.filter(r=>(r.name+' '+r.id).toLowerCase().includes(target.value.toLowerCase())).slice(0,100).map(r=>[r.id,r.name+' · '+r.id]));
+      const update=()=>options(matches,[['','Select an identity'],...data.rows.filter(r=>(r.name+' '+r.id).toLowerCase().includes(target.value.toLowerCase())).slice(0,100).map(r=>[r.id,r.name+' · '+r.id])]);
       update();target.oninput=update;
+      const original=el('div');const inspect=()=>{original.replaceChildren();evidence(original,data.unresolved.find(e=>e.id===event.value));};
+      event.onchange=inspect;inspect();p.append(original);
       p.append(el('p','Confirm the original award against a catalogue identity. The alias applies to this profile and recorded build.'),group(label('Original award',event),label('Find catalogue entry',target),label('Match',matches),
         button('Confirm alias',async()=>{if(!matches.value) throw Error('Select a catalogue entry.');await act('alias',{event:event.value,id:matches.value});await load();})));
     }
@@ -149,7 +165,7 @@
       button(a.wish?'Remove from wishlist':'Add to wishlist',async()=>{await act('wish',{id:e.id,value:!a.wish});await load();})));
     facts(p,Object.entries(e).filter(([k,v])=>k!=='name' && v!=null && v!=='' && (!Array.isArray(v)||v.length)).map(([k,v])=>[title(k),value(v)]));
     facts(p,[['Catalogue version',data.edition.version||'Unknown']]);
-    if(data.history.length){const h=panel('Acquisition evidence');for(const event of data.history)h.append(el('p',when(event.stamp)+' · '+event.name+' · '+(event.build||'Unknown build')+' · '+event.source));}
+    if(data.history.length){const h=panel('Acquisition evidence');for(const event of data.history)evidence(h,event);}
   }
   function activity() {
     const p=panel('Blueprint activity');
@@ -169,7 +185,7 @@
       button('Record wipe for this profile',async()=>{if(confirm('Mark earlier historical ownership uncertain for this profile?')){await act('reset');await load();}})));
     const rate=(n,total)=>total?(100*n/total).toFixed(1)+'% ('+n+'/'+total+')':'No samples';
     facts(p,[['Active Game.log',h.path||'Waiting for installation'],['Last completed scan',cfg.last_scan?when(cfg.last_scan):'Never'],['Reader patch / exact build',(h.patch||'Unknown')+' / '+(h.build||'Unknown')],
-      ['Environment parse rate',rate(d.parsed,d.parsed+d.rejected)],['Duplicate occurrences',d.duplicates],['File errors',h.errors],['Profile acquisitions',d.events],['Catalogue match rate',rate(d.matched,d.events)],['Unresolved awards',d.unresolved],['Unresolved names',d.unresolved_names.join(', ')||'None']]);
+      ['File version',h.file_version||'Unknown'],['Environment parse rate',rate(d.parsed,d.parsed+d.rejected)],['Duplicate occurrences',d.duplicates],['File errors',h.errors],['Profile acquisitions',d.events],['Catalogue match rate',rate(d.matched,d.events)],['Unresolved awards',d.unresolved],['Unresolved names',d.unresolved_names.join(', ')||'None']]);
     const cat=panel('Catalogue updates'), cv=input('text'),file=input('file');
     file.accept='.json';
     facts(cat,[['Cached edition',data.edition.version||'None'],['Updated',data.edition.updated||'Unknown'],['Source',data.edition.source||'Unknown'],['Build compatibility',data.compatibility||'Unknown']] );
@@ -181,11 +197,12 @@
       link.href=url;link.download='sc-cockpit-'+data.env+'-'+subset.value+'.'+encoding.value;link.click();setTimeout(()=>URL.revokeObjectURL(url),5000);
     })));
     const upload=input('file'),report=el('p');upload.accept='.csv,.json';let approved=null;
-    const apply=button('Import previewed records',async()=>{if(!approved)return;const r=await act('import',{content:approved});await load();feedback.textContent='Imported '+r.added+' records. Conflicts skipped: '+r.conflicts;});
-    apply.disabled=true;upload.onchange=()=>{approved=null;apply.disabled=true;report.textContent='';};
-    transfer.append(group(label('Collection file',upload),button('Preview import',async()=>{if(!upload.files.length)throw Error('Select a collection file.');
-      const content=await upload.files[0].text(),r=await api({action:'preview',content},true);approved=content;apply.disabled=!r.added;
-      report.textContent=r.added+' new · '+r.duplicates+' duplicates · '+r.conflicts+' conflicting records will be skipped.';}),apply),report);
+    const restore=input('checkbox'),external=input('checkbox');
+    const apply=button('Import previewed records',async()=>{if(!approved)return;const r=await act('import',approved);scope.player=r.profile;await load();feedback.textContent='Imported '+r.added+' records. Conflicts skipped: '+r.conflicts;});
+    apply.disabled=true;upload.onchange=restore.onchange=external.onchange=()=>{approved=null;apply.disabled=true;report.textContent='';};
+    transfer.append(group(label('Collection file',upload),label('Restore original profile from native backup',restore),label('Assign Blueprint Finder CSV to selected profile and environment',external),button('Preview import',async()=>{if(!upload.files.length)throw Error('Select a collection file.');
+      const args={content:await upload.files[0].text(),restore:restore.checked,external:external.checked},r=await api({action:'preview',...args},true);approved=args;apply.disabled=!r.added;
+      report.textContent='Destination '+scope.env+' / '+r.profile+' · '+r.added+' new · '+r.duplicates+' duplicates · '+r.conflicts+' conflicting records will be skipped.';}),apply),report);
   }
   function healthText(h,job){return h.status+' · '+h.processed+'/'+h.total+' log files · Catalogue update: '+job;}
   byId('craft-env').onchange=e=>{scope={env:e.target.value};navigate('list');};

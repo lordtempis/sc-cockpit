@@ -33,6 +33,8 @@ def records(db, env):
 def validate(doc):
     if not isinstance(doc,dict) or doc.get('format')!=FORMAT or doc.get('environment') not in CHANNELS:
         raise ValueError('Select a version 1 SC Cockpit catalogue with a supported environment.')
+    for field in ('build','patch'):
+        if doc.get(field) is not None and not isinstance(doc[field],str): raise ValueError('Invalid catalogue '+field)
     for f in ('version','source','updated'):
         if not isinstance(doc.get(f),str) or not doc[f].strip(): raise ValueError('Catalogue requires '+f)
     entries=doc.get('entries')
@@ -41,6 +43,7 @@ def validate(doc):
     for e in entries:
         if not isinstance(e,dict) or any(not isinstance(e.get(k),str) or not 0<len(e[k])<=300 for k in ('id','name')):
             raise ValueError('Each entry needs a stable identifier and display name.')
+        if e.get('size') is not None and type(e['size']) not in (str,int): raise ValueError('Invalid size.')
         if e['id'] in seen: raise ValueError('Duplicate catalogue identifier: '+e['id'])
         seen.add(e['id'])
         if e.get('obtainability','unverified') not in STATES: raise ValueError('Unknown obtainability.')
@@ -116,6 +119,7 @@ def install(db,doc):
         for field in ('source','updated','build','patch'):
             if field in doc: e.setdefault(field,doc[field])
         db.execute('INSERT OR IGNORE INTO catalogue VALUES(?,?,?,?)',(env,version,e['id'],json.dumps(e)))
+    db.execute('INSERT OR REPLACE INTO edition_info VALUES(?,?,?,?)',(env,version,doc.get('build'),doc.get('patch')))
     db.execute('INSERT OR REPLACE INTO edition VALUES(?,?,?,?)',(env,version,doc['updated'],doc['source']))
     db.execute('INSERT OR REPLACE INTO setting VALUES(?,?)',('complete:'+env,json.dumps(doc.get('complete') is True)))
     reconcile(db,env)

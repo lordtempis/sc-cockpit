@@ -40,12 +40,23 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as db:
             version = db.execute('PRAGMA user_version').fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise ValueError('A newer SC Cockpit version is required for this collection.')
             if db.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
                 raise ValueError('Blueprint database integrity check failed.')
-            db.execute('PRAGMA journal_mode=WAL')
-            db.executescript('BEGIN IMMEDIATE;'+SCHEMA+'PRAGMA user_version=1;COMMIT;')
+            if version < 2:
+                tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if tables and not {'event','cursor','assessment'}.issubset(tables):
+                    raise ValueError('Unrecognized database schema. Original file preserved.')
+                if tables:
+                    backup = self.path.with_suffix(f'.before-v2-{key(now())[:8]}.sqlite3')
+                    with closing(sqlite3.connect(backup)) as copy:
+                        db.backup(copy)
+                db.execute('PRAGMA journal_mode=WAL')
+                db.executescript('BEGIN IMMEDIATE;' + SCHEMA)
+                db.execute('CREATE TABLE IF NOT EXISTS edition_info(env TEXT,version TEXT,build TEXT,patch TEXT,PRIMARY KEY(env,version))')
+                db.execute('CREATE INDEX IF NOT EXISTS catalogue_identity ON catalogue(env,id)')
+                db.execute('PRAGMA user_version=2')
 
     @contextmanager
     def db(self):

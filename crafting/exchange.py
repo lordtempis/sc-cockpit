@@ -3,9 +3,10 @@ import csv
 from datetime import datetime, timezone
 import io
 import json
+import re
 from pathlib import PureWindowsPath
 from .catalogue import reconcile
-from .store import add_event, audit, key
+from .store import add_event, audit
 
 FORMAT = 'sc-cockpit.collection/1'
 STATES = ('owned', 'unowned', None)
@@ -44,7 +45,23 @@ def export(db, env, profile, subset, encoding):
     return out.getvalue()
 
 
-def import_rows(db, env, player, content, apply=False):
+def restore_profile(content, env):
+    """A native backup can recreate its exact profile on a new PC."""
+    if not isinstance(content,str): raise ValueError('Select a collection file.')
+    text=content.lstrip('\ufeff').strip()
+    if text.startswith('{'):
+        header=json.loads(text)
+    else:
+        header=next(csv.DictReader(io.StringIO(text)),{})
+    if not isinstance(header,dict) or header.get('format')!=FORMAT or header.get('environment')!=env:
+        raise ValueError('Select the environment of this native collection backup first.')
+    profile=header.get('profile','')
+    if not isinstance(profile,str) or not re.fullmatch(r'(personal|(?:session|account|unknown)-[0-9a-f]{64})',profile):
+        raise ValueError('Unrecognized native profile key.')
+    return profile
+
+
+def import_rows(db, env, player, content, apply=False, external=False):
     if not isinstance(content,str): raise ValueError('Select a collection file.')
     content = content.lstrip('\ufeff').strip()
     if content.startswith('{'):
@@ -54,9 +71,23 @@ def import_rows(db, env, player, content, apply=False):
         rows=doc.get('rows')
     else:
         reader=csv.DictReader(io.StringIO(content,newline=''))
-        if reader.fieldnames != COLUMNS: raise ValueError('Expected an SC Cockpit version 1 collection CSV.')
+        finder = reader.fieldnames in (['Time Acquired','Blueprint Acquired'], ['Time Acquired','Blueprint Acquired','PlayerName'])
+        if finder and not external:
+            raise ValueError('Finder CSV has no account ID or environment. Confirm the selected destination before preview.')
+        if not finder and reader.fieldnames != COLUMNS:
+            raise ValueError('Expected a version 1 SC Cockpit collection or Blueprint Finder CSV.')
         rows=[]
+        identity=db.execute('SELECT label FROM profile WHERE env=? AND player=?',(env,player)).fetchone()
+        handles=set()
         for entry in reader:
+            if finder:
+                handle=(entry.get('PlayerName') or '').strip().casefold()
+                if handle:
+                    handles.add(handle)
+                    if len(handles)>1 or (identity and identity[0].casefold()!=handle):
+                        raise ValueError('Finder CSV player differs from this profile or includes multiple players.')
+                rows.append(dict(kind='event',stamp=entry['Time Acquired'],name=entry['Blueprint Acquired'],source='Blueprint Finder CSV'))
+                continue
             if [entry.get(k) for k in COLUMNS[:3]] != [FORMAT,env,player]:
                 raise ValueError('CSV version, environment or profile differs from the selection.')
             row=json.loads(entry['data'])
@@ -64,7 +95,6 @@ def import_rows(db, env, player, content, apply=False):
             rows.append(row)
     if not isinstance(rows,list) or len(rows)>100000: raise ValueError('Invalid collection row count.')
     result={'added':0,'duplicates':0,'conflicts':0}
-    ids=[]
     db.execute('SAVEPOINT collection_import')
     try:
         for index,row in enumerate(rows,1):
@@ -84,8 +114,7 @@ def import_rows(db, env, player, content, apply=False):
                 ev={k:string(k,False) for k in ('blueprint','item','patch','build')}
                 ev.update(name=string('name'),stamp=timestamp())
                 eid,added=add_event(db,env,player,ev,PureWindowsPath(string('source',False) or 'Imported collection').name,'import')
-                if added: ids.append(eid)
-                else: verdict='duplicates'
+                if not added: verdict='duplicates'
             elif kind in ('ownership','wishlist'):
                 ident=string('id')
                 args=(env,player,ident)

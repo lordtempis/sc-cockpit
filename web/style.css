@@ -226,3 +226,4 @@ html[data-tablet] .tablet-only { display:block; }
 .craft-facts { display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,4fr);gap:.45rem 1rem; }
 .craft-facts dd { margin:0;white-space:pre-wrap; }
 #craft-toast { position:fixed; bottom:1rem; right:1rem; padding:.8rem 1rem; background:var(--panel);border:2px solid var(--teal); z-index:5; }
+#craft-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }

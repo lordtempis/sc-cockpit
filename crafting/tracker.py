@@ -1,5 +1,6 @@
 """Host-only Crafting application service; telemetry and replay stay independent."""
 import json
+import re
 from pathlib import Path
 import sqlite3
 import threading
@@ -48,16 +49,16 @@ class Tracker:
     def read(self,q):
         with self.store.db() as db:
             db.execute('BEGIN')
-            env,player,profiles=self.scope(db,q)
-            scope=env,player
             view=q.get('view','list')
-            cfg=self.store.settings()
+            cfg={r[0]:json.loads(r[1]) for r in db.execute('SELECT key,value FROM setting')}
             with self.scanner.lock: health=self.scanner.health.copy()
             if view=='status':
                 note=health.get('notification') if cfg.get('notifications',False) else None
                 r=db.execute('SELECT name FROM event WHERE id=?',(note,)).fetchone() if note else None
                 return dict(revision=db.execute('SELECT IFNULL(MAX(seq),0) FROM activity').fetchone()[0],
                             health=health,notification=dict(id=note,name=r[0]) if r else None,job=self.job)
+            env,player,profiles=self.scope(db,q)
+            scope=env,player
             entries,edition=catalogue.records(db,env)
             common=dict(env=env,player=player,profiles=profiles,edition=edition,channels=CHANNELS)
             evs=[dict(r) for r in db.execute('SELECT id,name,matched,stamp,build,patch,blueprint,item,source,origin FROM event WHERE env=? AND player=? ORDER BY stamp DESC',scope)]
@@ -77,9 +78,18 @@ class Tracker:
                 change=changes.get(ident)
                 state=change['state'] if change else None
                 if not state: state=('uncertain' if cutoff and latest<cutoff[0] else 'historical') if latest else 'unrecorded'
-                return dict(id=ident,name=e['name'],state=state,wish=bool(change and change['wish']),latest=latest,
+                return dict(id=ident,name=e['name'],search=' '.join(e.get('aliases',[])),state=state,wish=bool(change and change['wish']),latest=latest,
                             **{k:e.get(k) for k in DISPLAY_FIELDS if k!='obtainability'},
                             obtainability=e.get('obtainability','unverified'))
+            if view=='evidence':
+                row=db.execute('SELECT * FROM event WHERE id=? AND env=? AND player=?',(q.get('id'),*scope)).fetchone()
+                if not row: raise ValueError('Unknown acquisition for this profile.')
+                result=dict(row)
+                result['files']=[r[0] for r in db.execute('SELECT path FROM evidence WHERE event=? ORDER BY path',(row['id'],))]
+                for label in ('MissionId','ObjectiveId'):
+                    m=re.search(r'\b'+label+r': \[([a-f0-9-]{36})\]',row['raw'] or '',re.I)
+                    if m and m[1]!='00000000-0000-0000-0000-000000000000': result[label]=m[1]
+                return result
             if view=='detail':
                 ident=q.get('id')
                 if ident not in entries: raise ValueError('Unknown blueprint.')
@@ -90,7 +100,11 @@ class Tracker:
                     UNION ALL SELECT 'duplicates',coalesce(sum(json_extract(data,'$.duplicates')),0) FROM cursor WHERE env=?""",(env,env,env)))
                 diag.update(events=len(evs),matched=sum(map(len,matched.values())),unresolved=len(evs)-sum(map(len,matched.values())),
                             unresolved_names=sorted({e['name'] for e in evs if not e['matched']}))
-                return dict(**common,settings=cfg,health=health,diagnostics=diag,job=self.job)
+                info=db.execute('SELECT build,patch FROM edition_info WHERE env=? AND version=?',(env,edition.get('version'))).fetchone()
+                compatibility='Unknown · no verified exact-build mapping'
+                if env==cfg.get('env','LIVE') and info and info['build'] and health.get('build'):
+                    compatibility=('Exact build match' if info['build']==health['build'] else 'Different recorded build; compatibility unverified')+' · catalogue '+info['build']
+                return dict(**common,settings=cfg,health=health,diagnostics=diag,job=self.job,compatibility=compatibility)
             if view=='activity':
                 offset=max(0,int(q.get('offset',0)))
                 rows=db.execute("SELECT stamp,kind,message FROM activity WHERE env=? AND (player=? OR player='') ORDER BY seq DESC LIMIT 51 OFFSET ?",(*scope,offset))
@@ -148,7 +162,13 @@ class Tracker:
                 if doc['environment']!=env: raise ValueError('Select the environment of this catalogue first.')
                 catalogue.install(db,doc)
             elif action in ('preview','import'):
-                return exchange.import_rows(db,env,player,q.get('content'),action=='import')
+                content=q.get('content')
+                if q.get('restore') is True:
+                    player=exchange.restore_profile(content,env)
+                result=exchange.import_rows(db,env,player,content,action=='import',q.get('external') is True)
+                if action=='import' and q.get('restore') is True and player!='personal':
+                    db.execute('INSERT OR IGNORE INTO profile VALUES(?,?,?)',(env,player,'Restored profile '+player[-6:]))
+                return dict(**result,profile=player)
             elif action=='reset':
                 db.execute('INSERT OR REPLACE INTO reset VALUES(?,?,?)',(env,player,now()))
                 audit(db,env,player,'ownership reset','Earlier historical awards marked uncertain. Manual assessments retained.')
