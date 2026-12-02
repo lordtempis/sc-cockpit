@@ -1,0 +1,31 @@
+{
+  "format": "sc-cockpit.catalogue/1",
+  "environment": "LIVE",
+  "version": "4.10.x • offline reference",
+  "updated": "2026-11-20",
+  "source": "https://github.com/Sinedrone-Sentinel/dumpers_repo/blob/main/src/data/game-blueprints.json",
+  "complete": false,
+  "entries": [
+    {
+      "id": "08edebc6-4c64-49e6-ba3a-c62140ead490",
+      "name": "Deadbolt V Cannon",
+      "category": "Veh. Weapons S5",
+      "item_class": "espr_ballisticcannon_s5",
+      "obtainability": "unverified"
+    },
+    {
+      "id": "0b456971-e99b-4950-a435-464b231640b8",
+      "name": "Omnisky XVIII Cannon",
+      "category": "Veh. Weapons S6",
+      "item_class": "amrs_lasercannon_s6",
+      "obtainability": "unverified"
+    },
+    {
+      "id": "4c5a8d37-1eb2-4395-8c3e-54b8f738639d",
+      "name": "Attrition-1 Repeater",
+      "category": "Veh. Weapons S1",
+      "item_class": "hrst_laserrepeater_s1",
+      "obtainability": "unverified"
+    }
+  ]
+}
