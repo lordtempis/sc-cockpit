@@ -16,6 +16,7 @@ from http.server import ThreadingHTTPServer
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from cockpit import State, handler_for
+from crafting.tracker import Tracker
 from demo import sample
 from sharing import DisplayHandler
 
@@ -214,6 +215,18 @@ document.addEventListener('DOMContentLoaded', () => {
       check(latest.dashboard.feed === 'live' && latest.dashboard.sections.actor, 'seek restores fresh sample');
       await document.getElementById('replay-return').onclick();
       check(latest.mode === 'demo' && latest.dashboard.feed === 'disconnected', 'return to independent source');
+      document.querySelector('[data-page="crafting"]').click();
+      await window.openCrafting();
+      check(!document.querySelector('#crafting').hidden && document.querySelectorAll('.craft-list button').length === 3, 'offline reference catalogue');
+      const search = document.querySelector('#craft-body input[type=search]');
+      search.value='Deadbolt'; search.oninput();
+      check(document.querySelectorAll('.craft-list button').length === 1, 'catalogue search');
+      await document.querySelector('.craft-list button').onclick();
+      check(document.querySelector('#craft-body').textContent.includes('Deadbolt V Cannon'), 'blueprint detail');
+      await [...document.querySelectorAll('#craft-body button')].find(b=>b.textContent==='Add to wishlist' || b.textContent==='Remove from wishlist').onclick();
+      document.querySelector('[data-craft="settings"]').click(); await window.openCrafting();
+      check(document.querySelector('#craft-body').textContent.includes('Collection import and export'),'tracker settings');
+      check(document.documentElement.scrollWidth <= innerWidth, 'Crafting fits window');
       output.textContent='PASS';
     } catch (error) { output.textContent=error.message; }
   }
@@ -237,6 +250,7 @@ window.addEventListener('load', async () => {
     }
     document.querySelector('[data-page="sessions"]').click();
     if (document.querySelector('#record-start').getClientRects().length) throw Error('Exposed recording control');
+    if ((await fetch('api/crafting')).status !== 404) throw Error('Exposed personal collection');
     if ((await fetch('api/recordings')).status !== 404) throw Error('Exposed library');
     document.querySelector('#source').click();
     if (!document.querySelector('#feed-dialog').open || document.querySelector('#diag-fields').getClientRects().length)
@@ -263,7 +277,9 @@ def main():
     recordings = tempfile.TemporaryDirectory()
     state = State(demo=True, recording_directory=recordings.name)
 
-    class BrowserCheck(handler_for(state)):
+    tracker = Tracker(Path(recordings.name) / 'crafting', start=False)
+
+    class BrowserCheck(handler_for(state, crafting=tracker)):
         def do_GET(self):
             if self.path == '/qa.js':
                 self.send(200, SCRIPT.encode(), 'text/javascript')
@@ -323,6 +339,7 @@ def main():
         finally:
             server.shutdown()
             display.shutdown()
+            tracker.close()
 
 
 if __name__ == '__main__':

@@ -1,0 +1,5 @@
+<2026-05-29T20:00:00.000Z> BackupNameAttachment=" Build(13220821) 29 May 26 (20 00 00)"  -- used by backup system
+<2026-05-29T20:00:00.001Z> FileVersion: 4.10.201.48085
+<2026-05-29T20:00:00.002Z> Branch: sc-alpha-4.10.0
+<2026-05-29T20:00:00.100Z> [Notice] <AccountLoginCharacterStatus_Character> Character: createdAt 100 - updatedAt 101 - geid 1000 - accountId 1234 - name ExamplePilot - state STATE_CURRENT [Team_ActorTech]
+<2026-05-29T21:40:35.008Z> [Notice] <SHUDEvent_OnNotification> Added notification "Received Blueprint: [P-S4] Deadbolt IV Cannon: " [50] to queue. New queue size: 2, MissionId: [00000000-0000-0000-0000-000000000000], ObjectiveId: [] [Team_CoreGameplayFeatures][Missions][Comms]
