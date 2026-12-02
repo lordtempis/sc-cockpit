@@ -71,10 +71,10 @@ class Matcher:
         self.manual={(r['player'],r['build'],r['name']):r['id'] for r in db.execute('SELECT * FROM alias WHERE env=?',(env,))}
 
     def resolve(self,e):
-        if e['blueprint']:
-            return e['blueprint'] if e['blueprint'] in self.entries else None
+        if e['blueprint'] in self.entries: return e['blueprint']
         confirmed=self.manual.get((e['player'],e['build'] or '',e['name']))
-        if confirmed: return confirmed
+        if confirmed in self.entries: return confirmed
+        if e['blueprint']: return None
         if e['item']:
             candidates=self.items[e['item']]
             return next(iter(candidates)) if len(candidates)==1 else None

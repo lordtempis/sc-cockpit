@@ -11,21 +11,27 @@
       "name": "Deadbolt V Cannon",
       "category": "Veh. Weapons S5",
       "item_class": "espr_ballisticcannon_s5",
-      "obtainability": "unverified"
+      "obtainability": "unverified",
+      "classification": "P",
+      "size": 5
     },
     {
       "id": "0b456971-e99b-4950-a435-464b231640b8",
       "name": "Omnisky XVIII Cannon",
       "category": "Veh. Weapons S6",
       "item_class": "amrs_lasercannon_s6",
-      "obtainability": "unverified"
+      "obtainability": "unverified",
+      "classification": "E",
+      "size": 6
     },
     {
       "id": "4c5a8d37-1eb2-4395-8c3e-54b8f738639d",
       "name": "Attrition-1 Repeater",
       "category": "Veh. Weapons S1",
       "item_class": "hrst_laserrepeater_s1",
-      "obtainability": "unverified"
+      "obtainability": "unverified",
+      "classification": "E",
+      "size": 1
     }
   ]
 }

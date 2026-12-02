@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from sharing import ASSETS, DashboardHandler, DisplaySharing, qr_svg
 from kill_monitor import DeathMonitor
-from recordings import Recordings
+from crafting.tracker import HostTracker
+from recordings import Recordings, local_directory
 from diagnostics import Diagnostics, installation, schema_fields
 from demo import SCENARIOS, sample
 from dashboard import Journal, lookup, percent, player, vehicle, weapons
@@ -364,7 +365,7 @@ def demo_stream(state):
         time.sleep(.25)
 
 
-def handler_for(state, sharing=None):
+def handler_for(state, sharing=None, crafting=None):
     class Handler(DashboardHandler):
         def allowed_host(self):
             return self.headers.get('Host') in {
@@ -374,6 +375,12 @@ def handler_for(state, sharing=None):
             if not self.allowed_host():
                 return self.send(403, {'error': 'Localhost access only'})
             path = urlparse(self.path).path
+            if crafting and path == '/api/crafting':
+                try:
+                    query = {k:v[0] for k,v in parse_qs(urlparse(self.path).query).items()}
+                    return self.send(200, crafting.read(query))
+                except (OSError, sqlite3.Error, ValueError) as exc:
+                    return self.send(400, {'error': str(exc)})
             if path == '/api/state':
                 with state.lock:
                     sample = state.snapshot()
@@ -416,6 +423,17 @@ def handler_for(state, sharing=None):
             if origin not in {f'http://127.0.0.1:{self.server.server_port}',
                               f'http://localhost:{self.server.server_port}'}:
                 return self.send(403, {'error': 'Same-origin requests only'})
+            if crafting and self.path == '/api/crafting':
+                try:
+                    size = int(self.headers.get('Content-Length', 0))
+                    if not 0 < size <= 32 * 1024 * 1024:
+                        raise ValueError('Select a file smaller than 32 MiB.')
+                    command = json.loads(self.rfile.read(size))
+                    if not isinstance(command, dict):
+                        raise ValueError('Expected a tracker command.')
+                    return self.send(200, crafting.command(command))
+                except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError) as exc:
+                    return self.send(400, {'error': str(exc)})
             if sharing and self.path == '/api/share':
                 try:
                     size = int(self.headers.get('Content-Length', 0))
@@ -571,14 +589,13 @@ def main():
             print('Reader setup failed:', str(exc), flush=True)
     server_type = TrayServer if args.tray else ThreadingHTTPServer
     sharing = DisplaySharing(state)
-    server = server_type(('127.0.0.1', args.port), handler_for(state, sharing))
+    log = args.game_log or (args.game_exe.parent.parent / 'Game.log' if args.game_exe else None)
+    crafting = HostTracker(local_directory().parent / 'crafting', log if not args.demo else None)
+    server = server_type(('127.0.0.1', args.port), handler_for(state, sharing, crafting))
     if args.tray:
         server.state = state
         threading.Thread(target=watch_launcher, args=(server, sys.stdin), daemon=True).start()
         print(f'TRAY PORT {server.server_port}', flush=True)
-    log = args.game_log
-    if not log and args.game_exe:
-        log = args.game_exe.parent.parent / 'Game.log'
     if log and not args.demo:
         state.kill_status = 'Opening Game.log'
         monitor = DeathMonitor(log, args.player_handle)
@@ -594,6 +611,7 @@ def main():
     finally:
         server.server_close()
         sharing.stop()
+        crafting.close()
         with state.lock:
             if state.recordings.db:
                 state.recordings.stop(state, time.monotonic())

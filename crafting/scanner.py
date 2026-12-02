@@ -12,7 +12,7 @@ from kill_monitor import HEADER, LOGIN, MAX_LINE
 from session_activity import HUD
 from .store import CHANNELS, add_event, audit, key, now
 
-AWARD = re.compile(HEADER + r'<' + HUD + r'>\s+Added notification "(?:Received Blueprint|Bauplan erhalten):\s*(?P<name>[^"\r\n]+?):\s*"\s+\[\d+\] to queue\.')
+AWARD = re.compile(HEADER + r'<' + HUD + r'>\s+Added notification "(?:Received Blueprint|Bauplan erhalten):\s*(?P<name>[^\r\n]+?):\s*"\s+\[\d+\] to queue\.')
 PREFIXES = (b'Received Blueprint:', b'Bauplan erhalten:')
 CHUNK = 1024 * 1024
 HEADER_BUILD = re.compile(rb'BackupNameAttachment=" Build\((\d+)\)')
@@ -181,7 +181,7 @@ class Scanner:
                         for i,path in enumerate([active]+files):
                             first = True
                             while not self.stop.is_set() and not self.wake.is_set():
-                                more = self.safe_read(path,env,path==active,first and path==active and (changed or rebuild))
+                                more = self.safe_read(path,env,path==active,first and path==active and (changed or rebuild or not cfg.get('monitor',True)))
                                 first = False
                                 if cfg.get('monitor',True) and path!=active and time.monotonic()-self.last_live>=1:
                                     self.safe_read(active,env,True)

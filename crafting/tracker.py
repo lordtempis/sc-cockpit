@@ -1,0 +1,212 @@
+"""Host-only Crafting application service; telemetry and replay stay independent."""
+import json
+from pathlib import Path
+import sqlite3
+import threading
+from . import catalogue, exchange
+from .scanner import Scanner
+from .store import CHANNELS, Store, audit, now
+
+DISPLAY_FIELDS = ('category','subcategory','manufacturer','size','contractor','faction','sources','obtainability')
+
+
+class Tracker:
+    def __init__(self, directory, game_log=None, start=True):
+        self.store=Store(directory)
+        self.scanner=Scanner(self.store,catalogue.reconcile)
+        self.job_lock=threading.Lock()
+        self.job='Idle'
+        cfg=self.store.settings()
+        if game_log and not cfg.get('custom_root'):
+            game_log=Path(game_log)
+            channel=game_log.parent.name.upper()
+            self.store.configure(root=str(game_log.parent.parent if channel in CHANNELS else game_log.parent),
+                                 log=str(game_log),env=channel if channel in CHANNELS else 'LIVE')
+        with self.store.db() as db:
+            if not db.execute("SELECT 1 FROM edition WHERE env='LIVE'").fetchone():
+                catalogue.install(db,json.loads(Path(__file__).with_name('reference.json').read_text(encoding='utf8')))
+        self.thread=threading.Thread(target=self.scanner.run,daemon=True,name='blueprint-logs')
+        if start: self.thread.start()
+
+    def close(self):
+        self.scanner.stop.set()
+        self.scanner.wake.set()
+        if self.thread.is_alive(): self.thread.join(2)
+
+    def scope(self,db,q):
+        cfg=self.store.settings()
+        env=q.get('env') or cfg.get('env','LIVE')
+        if env not in CHANNELS: raise ValueError('Select a supported environment.')
+        profiles=dict(db.execute('SELECT player,label FROM profile WHERE env=? ORDER BY label,player',(env,)))
+        profiles.setdefault('personal','Local manual collection')
+        player=q.get('player') or (self.scanner.health.get('player') if env==cfg.get('env','LIVE') else None)
+        if player not in profiles:
+            if q.get('player'): raise ValueError('Unknown profile for this environment.')
+            player=next(iter(profiles))
+        return env,player,profiles
+
+    def read(self,q):
+        with self.store.db() as db:
+            db.execute('BEGIN')
+            env,player,profiles=self.scope(db,q)
+            scope=env,player
+            view=q.get('view','list')
+            cfg=self.store.settings()
+            with self.scanner.lock: health=self.scanner.health.copy()
+            if view=='status':
+                note=health.get('notification') if cfg.get('notifications',False) else None
+                r=db.execute('SELECT name FROM event WHERE id=?',(note,)).fetchone() if note else None
+                return dict(revision=db.execute('SELECT IFNULL(MAX(seq),0) FROM activity').fetchone()[0],
+                            health=health,notification=dict(id=note,name=r[0]) if r else None,job=self.job)
+            entries,edition=catalogue.records(db,env)
+            common=dict(env=env,player=player,profiles=profiles,edition=edition,channels=CHANNELS)
+            evs=[dict(r) for r in db.execute('SELECT id,name,matched,stamp,build,patch,blueprint,item,source,origin FROM event WHERE env=? AND player=? ORDER BY stamp DESC',scope)]
+            matched={}
+            for e in evs:
+                if e['matched']: matched.setdefault(e['matched'],[]).append(e)
+            changes={r['id']:r for r in db.execute('SELECT * FROM assessment WHERE env=? AND player=?',scope)}
+            cutoff=db.execute('SELECT stamp FROM reset WHERE env=? AND player=?',scope).fetchone()
+            for ident in (changes.keys() | matched.keys()) - entries.keys():
+                old=db.execute('SELECT data FROM catalogue WHERE env=? AND id=? ORDER BY rowid DESC LIMIT 1',(env,ident)).fetchone()
+                entries[ident]=json.loads(old[0]) if old else dict(id=ident,name=ident)
+                entries[ident]['obtainability']='unverified'
+                entries[ident]['retained']=True
+            def summary(e):
+                ident=e['id']
+                latest=matched.get(ident,[{}])[0].get('stamp')
+                change=changes.get(ident)
+                state=change['state'] if change else None
+                if not state: state=('uncertain' if cutoff and latest<cutoff[0] else 'historical') if latest else 'unrecorded'
+                return dict(id=ident,name=e['name'],state=state,wish=bool(change and change['wish']),latest=latest,
+                            **{k:e.get(k) for k in DISPLAY_FIELDS if k!='obtainability'},
+                            obtainability=e.get('obtainability','unverified'))
+            if view=='detail':
+                ident=q.get('id')
+                if ident not in entries: raise ValueError('Unknown blueprint.')
+                return dict(**common,entry=entries[ident],assessment=summary(entries[ident]),history=matched.get(ident,[]))
+            if view=='settings':
+                diag=dict(db.execute("""SELECT 'parsed',coalesce(sum(json_extract(data,'$.parsed')),0) FROM cursor WHERE env=?
+                    UNION ALL SELECT 'rejected',coalesce(sum(json_extract(data,'$.rejected')),0) FROM cursor WHERE env=?
+                    UNION ALL SELECT 'duplicates',coalesce(sum(json_extract(data,'$.duplicates')),0) FROM cursor WHERE env=?""",(env,env,env)))
+                diag.update(events=len(evs),matched=sum(map(len,matched.values())),unresolved=len(evs)-sum(map(len,matched.values())),
+                            unresolved_names=sorted({e['name'] for e in evs if not e['matched']}))
+                return dict(**common,settings=cfg,health=health,diagnostics=diag,job=self.job)
+            if view=='activity':
+                offset=max(0,int(q.get('offset',0)))
+                rows=db.execute("SELECT stamp,kind,message FROM activity WHERE env=? AND (player=? OR player='') ORDER BY seq DESC LIMIT 51 OFFSET ?",(*scope,offset))
+                return dict(**common,rows=[dict(r) for r in rows])
+            if view=='export':
+                return dict(content=exchange.export(db,*scope,q.get('subset','all'),q.get('encoding','json')))
+            if view!='list': raise ValueError('Unknown collection view.')
+            rows=[summary(e) for e in entries.values()]
+            unresolved=[e for e in evs if not e['matched']]
+            obtainable=[r for r in rows if r['obtainability']=='obtainable']
+            counts=dict(obtainable=len(obtainable),owned=sum(r['state']=='owned' for r in rows),
+                        historical=len(matched),unresolved=len(unresolved),unrecorded=sum(r['state']=='unrecorded' for r in rows),
+                        complete=cfg.get('complete:'+env,False),owned_obtainable=sum(r['state']=='owned' for r in obtainable))
+            return dict(**common,rows=rows,counts=counts,unresolved=unresolved,recent=evs[:10])
+
+    def command(self,q):
+        if not isinstance(q,dict): raise ValueError('Invalid tracker request.')
+        action=q.get('action')
+        if action=='configure':
+            env=q.get('environment')
+            root=q.get('root')
+            if env not in CHANNELS or not isinstance(root,str) or len(root)>4096: raise ValueError('Invalid installation settings.')
+            changes=dict(env=env,monitor=q.get('monitor') is True,notifications=q.get('notifications') is True)
+            old=self.store.settings()
+            if root!=old.get('root','') or env!=old.get('env','LIVE'):
+                changes.update(root=root.strip(),custom_root=True,log='')
+            self.store.configure(**changes)
+            self.scanner.request()
+            return dict(saved=True)
+        if action in ('scan','rebuild'):
+            self.scanner.request(action=='rebuild')
+            return dict(queued=True)
+        with self.store.db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            env,player,_=self.scope(db,q)
+            if action=='update':
+                version=q.get('version','')
+                if not isinstance(version,str) or len(version)>120: raise ValueError('Invalid Wiki version code.')
+                if not self.job_lock.acquire(False): raise ValueError('A catalogue download is already running.')
+                self.job='Downloading'
+                def download():
+                    try:
+                        doc=catalogue.wiki_catalogue(env,version,lambda n:setattr(self,'job',f'Downloaded {n} entries'))
+                        with self.store.db() as conn: catalogue.install(conn,doc)
+                        self.job=f"Updated {len(doc['entries'])} entries"
+                    except Exception as exc:
+                        self.job='Update failed · '+str(exc)
+                        with self.store.db() as conn: audit(conn,env,'','catalogue error',self.job)
+                    finally: self.job_lock.release()
+                threading.Thread(target=download,daemon=True).start()
+                return dict(queued=True)
+            if action=='catalogue':
+                doc=q.get('document')
+                catalogue.validate(doc)
+                if doc['environment']!=env: raise ValueError('Select the environment of this catalogue first.')
+                catalogue.install(db,doc)
+            elif action in ('preview','import'):
+                return exchange.import_rows(db,env,player,q.get('content'),action=='import')
+            elif action=='reset':
+                db.execute('INSERT OR REPLACE INTO reset VALUES(?,?,?)',(env,player,now()))
+                audit(db,env,player,'ownership reset','Earlier historical awards marked uncertain. Manual assessments retained.')
+            elif action in ('ownership','wish','alias'):
+                ident=q.get('id')
+                if not isinstance(ident,str) or not db.execute('SELECT 1 FROM catalogue WHERE env=? AND id=? UNION SELECT 1 FROM assessment WHERE env=? AND player=? AND id=?',(env,ident,env,player,ident)).fetchone():
+                    raise ValueError('Select a known blueprint.')
+                if action=='alias':
+                    event=db.execute('SELECT * FROM event WHERE id=? AND env=? AND player=?',(q.get('event'),env,player)).fetchone()
+                    if not event: raise ValueError('Unknown acquisition for this profile.')
+                    db.execute('INSERT OR REPLACE INTO alias VALUES(?,?,?,?,?)',(env,player,event['build'] or '',event['name'],ident))
+                    audit(db,env,player,'confirmed alias',event['name']+' → '+ident)
+                    catalogue.reconcile(db,env)
+                else:
+                    value=q.get('value')
+                    field='state' if action=='ownership' else 'wish'
+                    if action=='ownership' and value not in exchange.STATES or action=='wish' and type(value)!=bool:
+                        raise ValueError('Invalid assessment.')
+                    args=env,player,ident
+                    db.execute('INSERT OR IGNORE INTO assessment(env,player,id) VALUES(?,?,?)',args)
+                    if db.execute(f'UPDATE assessment SET {field}=? WHERE env=? AND player=? AND id=? AND {field} IS NOT ?', (value,*args,value)).rowcount:
+                        audit(db,env,player,action,ident+' · '+str(value))
+            else: raise ValueError('Unknown tracker action.')
+        return dict(saved=True)
+
+
+class HostTracker:
+    """Keep a damaged personal database from interrupting the cockpit."""
+    def __init__(self, directory, game_log=None):
+        self.directory=Path(directory)
+        self.game_log=game_log
+        self.tracker=None
+        self.lock=threading.Lock()
+        self.error=''
+        self.open()
+
+    def open(self):
+        try:
+            self.tracker=Tracker(self.directory,self.game_log)
+        except (ValueError,sqlite3.Error,OSError) as exc:
+            self.error=str(exc)
+
+    def read(self,q):
+        if self.tracker: return self.tracker.read(q)
+        return dict(error=self.error,recovery=True)
+
+    def command(self,q):
+        with self.lock:
+            if self.tracker: return self.tracker.command(q)
+            if q.get('action')!='recover': raise ValueError(self.error)
+            from tempfile import mkdtemp
+            backup=Path(mkdtemp(prefix='preserved-',dir=self.directory))
+            for suffix in ('','-wal','-shm','-journal'):
+                path=self.directory/('blueprints.sqlite3'+suffix)
+                if path.exists(): path.rename(backup/path.name)
+            self.open()
+            if not self.tracker: raise ValueError(self.error)
+            return dict(backup=str(backup))
+
+    def close(self):
+        if self.tracker: self.tracker.close()
