@@ -10,6 +10,30 @@ from .store import CHANNELS, Store, audit, now
 
 DISPLAY_FIELDS = ('category', 'subcategory', 'manufacturer', 'size',
                   'contractor', 'faction', 'sources', 'obtainability')
+OWNED_STATES = ('awarded', 'owned')
+
+
+def award_identity(event):
+    return event['name'], event['blueprint'], event['item']
+
+
+def match_names(db, env, player, content):
+    if not isinstance(content, str) or len(content) > 150000:
+        raise ValueError('Paste up to 500 blueprint names.')
+    names = list(dict.fromkeys(line.strip() for line in content.splitlines() if line.strip()))
+    if not 1 <= len(names) <= 500:
+        raise ValueError('Paste between 1 and 500 blueprint names, one per line.')
+    matcher = catalogue.Matcher(db, env)
+    states = dict(db.execute('SELECT id,state FROM assessment WHERE env=? AND player=?', (env, player)))
+    matches = {}
+    unmatched = []
+    for name in names:
+        ident = matcher.resolve(dict(name=name, blueprint=None, item=None, build=None, player=player))
+        if ident in matcher.current:
+            matches.setdefault(ident, dict(id=ident, name=matcher.current[ident]['name'], state=states.get(ident)))
+        else:
+            unmatched.append(name)
+    return dict(matches=list(matches.values()), unmatched=unmatched)
 
 
 class Tracker:
@@ -31,6 +55,10 @@ class Tracker:
             if not db.execute("SELECT 1 FROM edition WHERE env='LIVE'").fetchone():
                 catalogue.install(db, json.loads(Path(__file__).with_name(
                     'reference.json').read_text(encoding='utf8')))
+            if cfg.get('matcher_version', 0) < 2:
+                for env, in db.execute('SELECT DISTINCT env FROM event'):
+                    catalogue.reconcile(db, env)
+                db.execute("INSERT OR REPLACE INTO setting VALUES('matcher_version','2')")
         self.thread = threading.Thread(target=self.scanner.run, daemon=True, name='blueprint-logs')
         if start:
             self.thread.start()
@@ -88,13 +116,14 @@ class Tracker:
             entries, edition = catalogue.records(db, env)
             common = dict(env=env, player=player, profiles=profiles, edition=edition, channels=CHANNELS)
             evs = [dict(r) for r in db.execute(
-                'SELECT id,name,matched,stamp,build,patch,blueprint,item,source,origin FROM event WHERE env=? AND player=? ORDER BY stamp DESC', scope)]
+                'SELECT id,name,matched,stamp,build,patch,blueprint,item,source,origin FROM event WHERE env=? AND player=? ORDER BY stamp DESC,id', scope)]
             matched = {}
             for e in evs:
                 if e['matched']:
                     matched.setdefault(e['matched'], []).append(e)
             changes = {r['id']: r for r in db.execute('SELECT * FROM assessment WHERE env=? AND player=?', scope)}
             cutoff = db.execute('SELECT stamp FROM reset WHERE env=? AND player=?', scope).fetchone()
+            wipe = cutoff[0] if cutoff else None
             for ident in (changes.keys() | matched.keys()) - entries.keys():
                 old = db.execute(
                     'SELECT data,version FROM catalogue WHERE env=? AND id=? ORDER BY rowid DESC LIMIT 1', (env, ident)).fetchone()
@@ -105,14 +134,24 @@ class Tracker:
 
             def summary(e):
                 ident = e['id']
-                latest = matched.get(ident, [{}])[0].get('stamp')
+                award = matched.get(ident, [{}])[0]
+                latest = award.get('stamp')
                 change = changes.get(ident)
                 state = change['state'] if change else None
                 if not state:
-                    state = ('uncertain' if cutoff and latest <
-                             cutoff[0] else 'historical') if latest else 'unrecorded'
-                return dict(id=ident, name=e['name'], search=' '.join(e.get('aliases', [])), state=state, wish=bool(change and change['wish']), latest=latest,
-                            **{k: e.get(k) for k in DISPLAY_FIELDS if k != 'obtainability'},
+                    # Older Wiki snapshots stored the same default-access flag as a source label.
+                    default = e.get('is_available_by_default', edition.get('source') == catalogue.API
+                                    and isinstance(e.get('sources'), list) and 'Default access' in e['sources'])
+                    if latest and (not wipe or latest >= wipe):
+                        state = 'awarded'
+                    elif default and not e.get('retained'):
+                        state = 'default'
+                    else:
+                        state = 'uncertain' if latest else 'unrecorded'
+                return dict(id=ident, name=e['name'], search=' '.join(e.get('aliases', [])), state=state,
+                            wish=bool(change and change['wish']), latest=latest, origin=award.get('origin'),
+                            size=catalogue.equipment_size(e),
+                            **{k: e.get(k) for k in DISPLAY_FIELDS if k not in ('obtainability', 'size')},
                             obtainability=e.get('obtainability', 'unverified'))
             if view == 'evidence':
                 row = db.execute('SELECT * FROM event WHERE id=? AND env=? AND player=?',
@@ -127,15 +166,23 @@ class Tracker:
                     if m and m[1] != '00000000-0000-0000-0000-000000000000':
                         result[label] = m[1]
                 return result
+            if view == 'award':
+                event = next((e for e in evs if e['id'] == q.get('id')), None)
+                if not event:
+                    raise ValueError('Unknown acquisition for this profile.')
+                history = [e for e in evs if not e['matched'] and award_identity(e) == award_identity(event)]
+                return dict(**common, event=event, history=history,
+                            targets=[dict(id=e['id'], name=e['name']) for e in entries.values() if not e.get('retained')])
             if view == 'detail':
                 ident = q.get('id')
                 if ident not in entries:
                     raise ValueError('Unknown blueprint.')
+                assessment = summary(entries[ident])
                 cached = db.execute('SELECT data FROM blueprint_detail WHERE env=? AND version=? AND id=?',
                                     (env, edition.get('version'), ident)).fetchone()
                 if cached:
                     entries[ident].update(json.loads(cached[0]))
-                return dict(**common, detail_cached=bool(cached), entry=entries[ident], assessment=summary(entries[ident]), history=matched.get(ident, []))
+                return dict(**common, detail_cached=bool(cached), entry=entries[ident], assessment=assessment, history=matched.get(ident, []))
             if view == 'settings':
                 diag = dict(db.execute("""SELECT 'parsed',coalesce(sum(json_extract(data,'$.parsed')),0) FROM cursor WHERE env=?
                     UNION ALL SELECT 'rejected',coalesce(sum(json_extract(data,'$.rejected')),0) FROM cursor WHERE env=?
@@ -160,11 +207,20 @@ class Tracker:
                 raise ValueError('Unknown collection view.')
             rows = [summary(e) for e in entries.values()]
             unresolved = [e for e in evs if not e['matched']]
+            groups = {}
+            for event in unresolved:
+                # The newest occurrence represents the group. Keep conflicting supplied identifiers separate.
+                group = groups.setdefault(award_identity(event), dict(
+                    id=event['id'], name=event['name'], latest=event['stamp'], origin=event['origin'], occurrences=0,
+                    state='uncertain' if wipe and event['stamp'] < wipe else 'unmatched'))
+                group['occurrences'] += 1
             obtainable = [r for r in rows if r['obtainability'] == 'obtainable']
-            counts = dict(obtainable=len(obtainable), owned=sum(r['state'] == 'owned' for r in rows),
+            counts = dict(obtainable=len(obtainable), owned=sum(r['state'] in OWNED_STATES for r in rows),
+                          defaults=sum(r['state'] == 'default' for r in rows),
                           historical=len(matched), awards=len(evs), unresolved=len(unresolved), unrecorded=sum(r['state'] == 'unrecorded' for r in rows),
-                          complete=cfg.get('complete:'+env, False), owned_obtainable=sum(r['state'] == 'owned' for r in obtainable))
-            return dict(**common, rows=rows, counts=counts, unresolved=unresolved, recent=evs[:10])
+                          complete=cfg.get('complete:'+env, False), owned_obtainable=sum(r['state'] in OWNED_STATES for r in obtainable))
+            return dict(**common, rows=rows, counts=counts, unresolved=unresolved, award_groups=list(groups.values()),
+                        wipe=wipe, recent=evs[:10])
 
     def command(self, q):
         if not isinstance(q, dict):
@@ -202,6 +258,8 @@ class Tracker:
         with self.store.db() as db:
             db.execute('BEGIN IMMEDIATE')
             env, player, _ = self.scope(db, q)
+            if action == 'match_names':
+                return match_names(db, env, player, q.get('content'))
             if action == 'update':
                 version = q.get('version', '')
                 if not isinstance(version, str) or len(version) > 120:

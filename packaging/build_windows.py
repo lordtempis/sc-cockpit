@@ -109,7 +109,7 @@ def build(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='1.2.0-beta.1', help='Installed version for release update checks')
+    parser.add_argument('--version', default='1.2.0', help='Installed version for release update checks')
     parser.add_argument('--runtime-zip', type=Path, required=True)
     parser.add_argument('--site-packages', type=Path, required=True)
     parser.add_argument('--framework', type=Path, default=Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Microsoft.NET/Framework64/v4.0.30319')

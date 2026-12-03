@@ -11,16 +11,27 @@ from .store import CHANNELS, audit, key, now
 FORMAT = 'sc-cockpit.catalogue/1'
 API = 'https://api.star-citizen.wiki/api/blueprints'
 CLASS = re.compile(r'^\s*\[([EP])-S(\d{1,2})\]\s*', re.I)
+COMPONENT = re.compile(r'^\s*\[(MIL|CIV|IND|CMP|STH|BRK|COOL|QDRV|SHLD)-S(\d{1,2})-[A-D]\]\s*', re.I)
+ITEM_SIZE = re.compile(r'(?:^|_)s(\d{1,2})(?:_|$)', re.I)
 STATES = {'obtainable', 'unverified', 'internal', 'deprecated', 'unobtainable'}
 FIELDS = ('id', 'item', 'name', 'category', 'subcategory', 'manufacturer', 'size', 'classification', 'description',
           'sources', 'missions', 'contractor', 'faction', 'reputation', 'probability', 'recipe', 'materials',
-          'quality', 'aliases', 'build', 'patch', 'environment', 'source', 'updated', 'obtainability', 'item_class', 'wiki_version')
+          'quality', 'aliases', 'build', 'patch', 'environment', 'source', 'updated', 'obtainability', 'item_class',
+          'wiki_version', 'is_available_by_default', 'craft_time_label')
 
 
 def normal(value):
     # Preserve token boundaries, digits, Roman numerals and variant words.
-    value = unicodedata.normalize('NFKC', CLASS.sub('', value)).casefold()
+    prefix = CLASS.match(value) or COMPONENT.match(value)
+    value = unicodedata.normalize('NFKC', value[prefix.end():] if prefix else value).casefold()
     return ' '.join(re.findall(r'[^\W_]+', value, re.UNICODE))
+
+
+def equipment_size(entry):
+    if entry.get('size') is not None:
+        return entry['size']
+    match = ITEM_SIZE.search(entry.get('item_class') or '')
+    return int(match[1]) if match else None
 
 
 def records(db, env):
@@ -52,6 +63,8 @@ def validate(doc):
             raise ValueError('Each entry needs a stable identifier and display name.')
         if e.get('size') is not None and type(e['size']) not in (str, int):
             raise ValueError('Invalid size.')
+        if 'is_available_by_default' in e and type(e['is_available_by_default']) is not bool:
+            raise ValueError('Default access must be true or false.')
         if e['id'] in seen:
             raise ValueError('Duplicate catalogue identifier: '+e['id'])
         seen.add(e['id'])
@@ -103,16 +116,17 @@ class Matcher:
         if e['item']:
             candidates = self.items.get(e['item'], ())
             return next(iter(candidates)) if len(candidates) == 1 else None
-        prefix = CLASS.match(e['name'])
+        prefix = CLASS.match(e['name']) or COMPONENT.match(e['name'])
         for found in (self.names.get(e['name'], ()), self.aliases.get(e['name'], ()), self.norm.get(normal(e['name']), ())):
             choices = set(found)
             if prefix:
                 for ident in found:
                     entry = self.current.get(ident, self.entries[ident])
-                    if entry.get('size') is not None and str(entry['size']).upper().lstrip('S') != prefix[2]:
+                    size = equipment_size(entry)
+                    if size is not None and str(size).upper().lstrip('S') != prefix[2]:
                         choices.discard(ident)
                     cls = entry.get('classification')
-                    if cls in ('P', 'E') and cls != prefix[1].upper():
+                    if cls and cls.upper() in ('P', 'E', 'MIL', 'CIV', 'IND', 'CMP', 'STH', 'BRK') and cls.upper() != prefix[1].upper():
                         choices.discard(ident)
             if len(choices) > 1 and e['build'] and choices & self.builds[e['build']]:
                 choices &= self.builds[e['build']]
@@ -183,7 +197,8 @@ def wiki_entry(row):
         category=output.get('type_label') or output.get('type'), subcategory=output.get('sub_type'),
         wiki_version=row.get('game_version'), recipe=row.get('tiers') or row.get('requirement_groups'),
         materials=row.get('ingredients'), missions=row.get('unlocking_missions'), sources=sources,
-        obtainability='obtainable' if default else 'unverified')
+        craft_time_label=row.get('craft_time_label'),
+        obtainability='obtainable' if default else 'unverified', is_available_by_default=default)
 
 
 def wiki_detail(ident, version):
@@ -218,12 +233,24 @@ def wiki_catalogue(env, version='', progress=lambda n: None):
         if target.scheme != 'https' or target.netloc != 'api.star-citizen.wiki' or target.path != '/api/blueprints':
             raise ValueError('Unexpected catalogue page URL.')
         page = wiki_json(url, 24*1024*1024)
+        meta = page.get('meta') or {}
+        if 'current_page' in meta and meta['current_page'] != len(seen):
+            raise ValueError('Unexpected Wiki page number. Cached catalogue retained.')
         for row in page['data']:
             entry = wiki_entry(row)
             if entry['wiki_version'] != code:
                 raise ValueError('Blueprint page differs from the selected Wiki version. Cached catalogue retained.')
             entries.append(entry)
         progress(len(entries))
-        url = page['links']['next']
+        if 'last_page' in meta:
+            # Some Wiki next links repeat page[number]. Build a single pinned page request.
+            last = meta['last_page']
+            if type(last) != int or not len(seen) <= last <= 500:
+                raise ValueError('Invalid Wiki page count.')
+            url = API+'?'+urlencode({'page[size]': '100', 'page[number]': len(seen)+1, 'version': code}) if len(seen) < last else None
+            if url is None and 'total' in meta and len(entries) != meta['total']:
+                raise ValueError('Incomplete Wiki catalogue. Cached catalogue retained.')
+        else:
+            url = page['links']['next']
     return dict(format=FORMAT, version=code, source=API, patch=patch, build=build,
                 environment=env, updated=now(), complete=False, entries=entries)

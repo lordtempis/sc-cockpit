@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -217,6 +218,21 @@ document.addEventListener('DOMContentLoaded', () => {
       check(latest.mode === 'demo' && latest.dashboard.feed === 'disconnected', 'return to independent source');
       document.querySelector('[data-page="crafting"]').click();
       await window.openCrafting();
+      const craftBody = document.querySelector('#craft-body');
+      const craftAction = text => [...craftBody.querySelectorAll('button')].find(b => b.textContent === text);
+      check(craftBody.textContent.includes('[P-S4] Deadbolt IV Cannon'), 'unmatched awards appear in the library');
+      await craftBody.querySelector('.craft-list > button').onclick();
+      check(craftBody.textContent.includes('Award history'), 'inspect unmatched award');
+      await craftAction('← My blueprints').onclick();
+      await craftAction('Confirm from game list').onclick();
+      const pasted = craftBody.querySelector('textarea');
+      pasted.value = 'Deadbolt V Cannon\\nNo such recipe';
+      pasted.oninput();
+      await craftAction('Preview matches').onclick();
+      check(craftBody.textContent.includes('No unique catalogue match'), 'preview identifies unmatched pasted names');
+      await craftAction('Confirm 1 blueprint').onclick();
+      check(craftBody.textContent.includes('Confirmed by you'), 'confirmation appears in library');
+      await document.querySelector('[data-craft="catalogue"]').onclick();
       check(!document.querySelector('#crafting').hidden && document.querySelectorAll('.craft-list button').length === 3, 'offline reference catalogue');
       const search = document.querySelector('#craft-body input[type=search]');
       search.value='Deadbolt'; search.oninput();
@@ -224,6 +240,9 @@ document.addEventListener('DOMContentLoaded', () => {
       await document.querySelector('.craft-list button').onclick();
       check(document.querySelector('#craft-body').textContent.includes('Deadbolt V Cannon'), 'blueprint detail');
       await [...document.querySelectorAll('#craft-body button')].find(b=>b.textContent==='Add to wishlist' || b.textContent==='Remove from wishlist').onclick();
+      await craftAction('← Catalogue').onclick();
+      check(craftBody.querySelector('input[type=search]').value === 'Deadbolt', 'catalogue keeps the search');
+      check(document.documentElement.scrollWidth <= innerWidth, 'library rows fit window');
       document.querySelector('[data-craft="settings"]').click(); await window.openCrafting();
       check(document.querySelector('#craft-body').textContent.includes('Collection import and export'),'tracker settings');
       check(document.documentElement.scrollWidth <= innerWidth, 'Crafting fits window');
@@ -278,6 +297,7 @@ def main():
     state = State(demo=True, recording_directory=recordings.name)
 
     tracker = Tracker(Path(recordings.name) / 'crafting', start=False)
+    tracker.scanner.read(ROOT / 'tests/fixtures/crafting/award.log', 'LIVE', live=True)
 
     class BrowserCheck(handler_for(state, crafting=tracker)):
         def do_GET(self):
@@ -291,6 +311,8 @@ def main():
         def do_POST(self):
             if self.path == '/api/recording' and state.recordings.db:
                 state.clear('Test interruption')
+                # Keep the disconnected segment longer than the replay slider's 10 ms step.
+                time.sleep(0.025)
             super().do_POST()
 
         def send(self, code, body, content_type='application/json'):
@@ -332,6 +354,7 @@ def main():
             threading.Thread(target=listener.serve_forever, daemon=True).start()
         try:
             for width, height in [(1440, 940), (390, 844), (1024, 600)]:
+                tracker.command(dict(action='ownership', id='08edebc6-4c64-49e6-ba3a-c62140ead490', value=None))
                 state.ingest(sample('Approach', 0))
                 render(f'http://127.0.0.1:{server.server_port}/', width, height)
             state.ingest(sample('Approach', 0))

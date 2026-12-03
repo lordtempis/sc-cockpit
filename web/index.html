@@ -118,9 +118,8 @@
 <h3>Timeline</h3><p id="marker-status" class="muted" role="status"></p><div class="time-axis"><span>0 s</span><span id="timeline-end"></span></div>
 <div id="marker-track" aria-label="Marker positions"><span id="playhead" aria-hidden="true"></span><div id="marker-buttons"></div></div><div id="timeline-list" aria-label="Session markers"></div></section></section>
 <section class="view" id="crafting" hidden>
-<div class="heading"><h1>Crafting</h1><span class="badge">Personal collection · Host PC</span></div>
-<div class="craft-toolbar"><div id="craft-nav" role="group" aria-label="Crafting sections"><button data-craft="list" aria-pressed="true">Blueprints</button><button data-craft="activity">Activity</button><button data-craft="settings">Tracker settings</button></div>
-<label>Collection environment <select id="craft-env"></select></label><label>Player profile <select id="craft-profile"></select></label></div>
+<div class="heading"><h1>Crafting</h1><div class="craft-scope"><label>Environment <select id="craft-env"></select></label><label>Player <select id="craft-profile"></select></label></div></div>
+<div id="craft-nav" role="group" aria-label="Crafting sections"><button type="button" data-craft="list" aria-pressed="true">My blueprints</button><button type="button" data-craft="catalogue">Catalogue</button><button type="button" data-craft="activity">Activity</button><button type="button" data-craft="settings">Tracker settings</button></div>
 <p id="craft-feedback" role="status"></p><div id="craft-body"></div></section></main><dialog id="feed-dialog" aria-labelledby="feed-title"><div class="panel-head"><h2 id="feed-title">Telemetry diagnostics</h2><form method="dialog"><button class="dialog-close" aria-label="Close">×</button></form></div><div class="dialog-body"><p id="feed-detail"></p><p id="diag-metadata"></p>
 <section class="pc-only"><label>Find a field <input id="diag-filter" type="search"></label>
 <h3>Mapped fields</h3><div class="diag-table"><table><thead><tr><th>Field</th><th>Latest value</th><th>Unit</th><th>Age</th><th>Status</th></tr></thead><tbody id="diag-fields"></tbody></table></div>

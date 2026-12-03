@@ -5,11 +5,13 @@
   const body = byId('craft-body'),
     feedback = byId('craft-feedback');
   const stateNames = {
-    owned: 'Manually owned',
-    unowned: 'Manually unowned',
-    historical: 'Historically acquired',
-    uncertain: 'Ownership uncertain',
-    unrecorded: 'No ownership recorded'
+    owned: 'Confirmed by you',
+    unowned: 'Marked unowned',
+    awarded: 'Award recorded',
+    default: 'Default access',
+    unmatched: 'Needs a catalogue match',
+    uncertain: 'Before recorded wipe',
+    unrecorded: 'No ownership evidence'
   };
   const labels = {
     id: 'Blueprint ID',
@@ -31,13 +33,12 @@
   let scope = {},
     view = 'list',
     ident = '',
-    page = 0,
+    parentView = 'list',
     offset = 0,
     data, generation = 0;
-  let search = '',
-    filters = {},
-    sort = 'name',
-    revision, polling = false,
+  const newBrowser = () => ({search: '', filters: {}, sort: 'category', shelf: 'current', page: 0});
+  const browsers = {list: newBrowser(), catalogue: newBrowser()};
+  let revision, lastJob, polling = false,
     toastTimer;
   const title = s => labels[s] || s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
   const value = v => v === undefined || v === null ? 'Unknown' : typeof v === 'object' ? JSON.stringify(v,
@@ -138,13 +139,15 @@
   }
   async function load() {
     const ticket = ++generation;
+    body.inert = true;
     try {
-      const base = view === 'detail' ? scope : {
+      const nested = ['detail', 'award', 'confirm'].includes(view);
+      const base = nested ? scope : {
         env: pinnedEnv,
         player: pinnedPlayer
       };
       const reply = await api({
-        view,
+        view: ['catalogue', 'confirm'].includes(view) ? 'list' : view,
         id: ident,
         offset
       }, false, base);
@@ -162,31 +165,47 @@
         }));
         return;
       }
+      if (reply.env !== scope.env || reply.player !== scope.player) {
+        browsers.list = newBrowser();
+        browsers.catalogue = newBrowser();
+      }
       data = reply;
       scope = {
         env: data.env,
         player: data.player
       };
       options(byId('craft-env'), data.channels.map(v => [v, v]), data.env);
-      options(byId('craft-profile'), Object.entries(data.profiles).map(([k, v]) => [k, v + ' · ' + k
-        .slice(-6)
-      ]), data.player);
-      if (view === 'list') collection();
+      const profileLabels = Object.values(data.profiles);
+      options(byId('craft-profile'), Object.entries(data.profiles).map(([k, v]) =>
+        [k, profileLabels.indexOf(v) === profileLabels.lastIndexOf(v) ? v : v + ' · ' + k.slice(-6)]), data.player);
+      if (view === 'list' || view === 'catalogue') collection();
       else if (view === 'detail') detail();
+      else if (view === 'award') {
+        if (data.event.matched) return openDetail(data.event.matched);
+        awardDetail();
+      }
+      else if (view === 'confirm') confirmLibrary();
       else if (view === 'activity') activity();
       else settings();
     } catch (e) {
-      if (ticket === generation) feedback.textContent = e.message;
+      if (ticket === generation && !byId('crafting').hidden) {
+        body.replaceChildren();
+        const retry = panel('Could not open this view');
+        retry.append(button('Try again', load));
+        feedback.textContent = e.message;
+      }
+    } finally {
+      if (ticket === generation) body.inert = false;
     }
   }
 
   function navigate(next) {
+    if (next === 'list' || next === 'catalogue') parentView = next;
     view = next;
     offset = 0;
-    page = 0;
     feedback.textContent = '';
     for (const b of byId('craft-nav').children) b.setAttribute('aria-pressed', String(b.dataset.craft === (
-      next === 'detail' ? 'list' : next)));
+      ['detail', 'award', 'confirm'].includes(next) ? parentView : next)));
     return load();
   }
 
@@ -195,23 +214,11 @@
     return navigate('detail');
   }
 
-  function counts(parent) {
-    const c = data.counts;
-    const stats = [
-      ['Owned', c.owned],
-      ['Historical awards', c.awards],
-      ['Matched blueprints', c.historical],
-      ['Unrecorded', c.unrecorded],
-      ['Unresolved awards', c.unresolved],
-      [c.complete ? 'Obtainable' : 'Verified obtainable in cache', c.obtainable],
-      ['Completion', c.complete && c.obtainable ? Math.round(100 * c.owned_obtainable / c.obtainable) +
-        '%' : 'Unknown'
-      ]
-    ];
-    const g = el('div', undefined, 'craft-counts');
+  function counts(parent, stats) {
+    const g = el('dl', undefined, 'craft-counts');
     for (const [k, v] of stats) {
       const n = el('div');
-      n.append(el('strong', v), el('span', k));
+      n.append(el('dt', k), el('dd', v.toLocaleString()));
       g.append(n);
     }
     parent.append(g);
@@ -246,143 +253,239 @@
     parent.append(box);
   }
 
-  function collection() {
-    const lib = panel('Blueprint collection');
-    counts(lib);
-    lib.append(el('p',
-      'Log awards establish historical acquisition. Only manual assessments contribute to the owned count.',
-      'muted'));
-    if (data.env === 'LIVE' && data.edition.version?.includes('offline reference')) {
-      lib.append(el('p',
-          'The offline reference contains three weapons. Download the versioned Wiki catalogue to match more awards.'
-          ),
-        button('Download LIVE catalogue', () => act('update')));
-      const progress = el('p');
-      progress.id = 'craft-progress';
-      lib.append(progress);
-    }
-    const catalogue = panel('Catalogue'),
-      query = input('search', search);
-    const pager = group(),
-      results = el('div', undefined, 'craft-list');
-    const redraw = () => {
-      page = 0;
-      draw();
-    };
-    query.oninput = () => {
-      search = query.value;
-      redraw();
-    };
-    const sortKeys = ['name', 'category', 'latest', 'state', 'manufacturer', 'size'];
-    catalogue.append(group(label('Search blueprints', query), label('Sort by', select(sortKeys.map(v => [v,
-      title(v)
-    ]), sort, v => {
-      sort = v;
-      redraw();
-    }))));
-    const filterBox = el('details');
-    filterBox.append(el('summary', 'Filters and wishlist'));
-    const controls = group();
-    for (const k of fields) {
-      const choices = [...new Set(data.rows.flatMap(r => [].concat(r[k] ?? []).map(value)))].sort();
-      controls.append(label(title(k), select([
-        ['', 'All'], ...choices.map(c => [c, pretty(c)])
-      ], filters[k] || '', v => {
-        filters[k] = v;
-        redraw();
-      })));
-    }
-    const wish = input('checkbox');
-    wish.checked = !!filters.wish;
-    wish.onchange = () => {
-      filters.wish = wish.checked;
-      redraw();
-    };
-    controls.append(label('Wishlist only', wish));
-    filterBox.append(controls);
-    catalogue.append(filterBox, results, pager);
+  function stateLabel(row) {
+    if (row.state === 'awarded') return row.origin === 'import' ? 'Imported award' : 'Game log award';
+    return pretty(row.state);
+  }
 
-    function draw() {
-      const rows = data.rows.filter(r => (r.name + ' ' + r.id + ' ' + (r.search || '')).toLowerCase()
-        .includes(search.trim().toLowerCase()) &&
-        (!filters.wish || r.wish) && fields.every(k => !filters[k] || [].concat(r[k] ?? []).map(value)
-          .includes(filters[k])));
-      rows.sort((a, b) => sort === 'latest' ? (b.latest || '').localeCompare(a.latest || '') : (a[sort] ==
-        null) - (b[sort] == null) || String(a[sort] ?? '').localeCompare(String(b[sort] ?? ''),
-        undefined, {
-          numeric: true
-        }) || a.name.localeCompare(b.name));
-      page = Math.min(page, Math.max(0, Math.ceil(rows.length / 50) - 1));
-      results.replaceChildren();
-      for (const r of rows.slice(page * 50, page * 50 + 50)) {
-        const b = button(r.name, () => openDetail(r.id));
-        b.append(el('small', pretty(r.state) + (r.wish ? ' · Wishlist' : '')));
-        results.append(b);
-      }
-      if (!rows.length) results.append(el('p',
-        'No matching blueprints. Import a catalogue or update from the Wiki in Tracker settings.'));
-      const prev = button('Previous', () => {
-          page--;
-          draw();
-        }),
-        next = button('Next', () => {
-          page++;
+  function backToLibrary() {
+    return button(parentView === 'catalogue' ? '← Catalogue' : '← My blueprints', () => navigate(parentView));
+  }
+
+  function catalogueUpdate(parent) {
+    if (data.env !== 'LIVE' || !data.edition.version?.includes('offline reference')) return;
+    const notice = el('div', undefined, 'craft-notice');
+    notice.append(el('span', 'The offline catalogue covers three weapons. Download the full LIVE catalogue to identify more awards.'),
+      button('Download LIVE catalogue', () => act('update')));
+    const progress = el('span', undefined, 'muted');
+    progress.id = 'craft-progress';
+    notice.append(progress);
+    parent.append(notice);
+  }
+
+  function collection() {
+    const mine = view === 'list', browser = browsers[view];
+    const groups = data.award_groups.map(g => ({...g, award: true}));
+    const current = r => ['owned', 'awarded', 'default', 'unmatched'].includes(r.state);
+    const wishlist = data.rows.filter(r => r.wish);
+    const uncertain = [...data.rows, ...groups].filter(r => r.state === 'uncertain');
+    if (mine) {
+      counts(body, [['Identified owned', data.counts.owned], ['Default access', data.counts.defaults],
+        ['Unmatched award names', groups.filter(current).length]]);
+    }
+    const library = panel(mine ? 'Blueprint library' : 'Blueprint catalogue');
+    const header = el('div', undefined, 'craft-section-head');
+    header.append(library.firstElementChild);
+    library.append(header);
+    if (mine) {
+      header.append(button('Confirm from game list', () => navigate('confirm')));
+      library.append(el('p', data.wipe ? 'Ownership uses confirmed entries and awards since the wipe on ' +
+        when(data.wipe) + '.' : 'Ownership uses confirmed entries and recorded awards. Record a wipe in tracker settings if your collection has reset.', 'muted'));
+    }
+    if (!mine || groups.length) catalogueUpdate(library);
+
+    const shelf = el('div', undefined, 'craft-shelves');
+    if (mine) {
+      shelf.setAttribute('role', 'group');
+      shelf.setAttribute('aria-label', 'Library views');
+      for (const [key, name] of [['current', 'Current library'], ['wishlist', 'Wishlist · ' + wishlist.length],
+          ['past', 'Before wipe · ' + uncertain.length]]) {
+        const b = button(name, () => {
+          browser.shelf = key;
+          browser.page = 0;
+          for (const node of shelf.children) node.setAttribute('aria-pressed', String(node === b));
           draw();
         });
-      prev.disabled = page === 0;
-      next.disabled = (page + 1) * 50 >= rows.length;
-      pager.replaceChildren(prev, el('span', rows.length ? (page * 50 + 1) + '–' + Math.min(rows.length, (
-        page + 1) * 50) + ' of ' + rows.length : '0 results'), next);
+        b.setAttribute('aria-pressed', String(browser.shelf === key));
+        shelf.append(b);
+      }
+      library.append(shelf);
+    }
+    const query = input('search', browser.search);
+    query.placeholder = 'Blueprint name or ID';
+    const redraw = () => { browser.page = 0; draw(); };
+    query.oninput = () => { browser.search = query.value; redraw(); };
+    const sortKeys = ['category', 'name', 'latest', 'state', 'manufacturer', 'size'];
+    const toolbar = group(label('Search', query), label('Sort by', select(sortKeys.map(k => [k,
+      k === 'latest' ? 'Latest award' : title(k)]), browser.sort, v => {
+      browser.sort = v;
+      redraw();
+    })));
+    toolbar.classList.add('craft-search');
+    library.append(toolbar);
+
+    const all = mine ? [...data.rows, ...groups] : data.rows;
+    const filterBox = el('details', undefined, 'craft-filters');
+    const filterLabel = el('summary');
+    const controls = group();
+    const inputs = [];
+    for (const k of fields) {
+      const choices = [...new Set(all.flatMap(r => [].concat(r[k] ?? []).map(value)))].sort();
+      if (!choices.length) continue;
+      const control = select([['', 'All'], ...choices.map(c => [c, pretty(c)])], browser.filters[k] || '', v => {
+        browser.filters[k] = v;
+        redraw();
+      });
+      inputs.push(control);
+      controls.append(label(title(k), control));
+    }
+    function clearFilters() {
+      browser.filters = {};
+      query.value = browser.search = '';
+      for (const node of inputs) node.value = '';
+      redraw();
+    }
+    controls.append(button('Clear filters and search', clearFilters));
+    filterBox.append(filterLabel, controls);
+    library.append(filterBox);
+
+    const results = el('div', undefined, 'craft-list'), pager = group();
+    library.append(results, pager);
+    const category = r => r.award ? 'Unmatched awards' : r.category || 'Uncategorized';
+    const compare = (a, b) => String(a ?? '').localeCompare(String(b ?? ''), undefined, {numeric: true});
+    function draw() {
+      const filterCount = Object.values(browser.filters).filter(Boolean).length;
+      filterLabel.textContent = filterCount ? 'Filters · ' + filterCount + ' active' : 'Filters';
+      const source = !mine ? all : browser.shelf === 'past' ? uncertain :
+        browser.shelf === 'wishlist' ? wishlist : all.filter(current);
+      const needle = browser.search.trim().toLowerCase();
+      const rows = source.filter(r => [r.name, r.id, r.search, r.category, r.manufacturer].some(
+        v => typeof v === 'string' && v.toLowerCase().includes(needle)) &&
+        fields.every(k => !browser.filters[k] || [].concat(r[k] ?? []).map(value).includes(browser.filters[k])));
+      const sort = browser.sort;
+      rows.sort((a, b) => {
+        let order;
+        if (sort === 'category') order = Number(!!a.award) - Number(!!b.award) || compare(category(a), category(b));
+        else if (sort === 'latest') order = compare(b.latest, a.latest);
+        else order = (a[sort] == null) - (b[sort] == null) || compare(a[sort], b[sort]);
+        return order || compare(a.name, b.name) || compare(a.id, b.id);
+      });
+      browser.page = Math.min(browser.page, Math.max(0, Math.ceil(rows.length / 50) - 1));
+      const start = browser.page * 50;
+      results.replaceChildren();
+      let lastGroup;
+      for (const r of rows.slice(start, start + 50)) {
+        const section = category(r);
+        if (sort === 'category' && lastGroup !== section) results.append(el('h3', section));
+        lastGroup = section;
+        const b = button('', () => {
+          ident = r.id;
+          return navigate(r.award ? 'award' : 'detail');
+        });
+        const name = el('span', undefined, 'craft-name');
+        name.append(el('strong', r.name));
+        const meta = [sort !== 'category' && section, r.manufacturer, r.wish && 'Wishlist',
+          r.occurrences > 1 && r.occurrences + ' awards'].filter(Boolean);
+        if (sort === 'latest' && r.latest) meta.push(when(r.latest));
+        if (meta.length) name.append(el('small', meta.join(' · ')));
+        const status = el('span', stateLabel(r), 'craft-state');
+        status.dataset.state = r.state;
+        const arrow = el('span', '›', 'craft-arrow');
+        arrow.setAttribute('aria-hidden', 'true');
+        b.append(name, status, arrow);
+        results.append(b);
+      }
+      pager.replaceChildren();
+      if (!rows.length) {
+        const empty = el('div', undefined, 'craft-empty');
+        if (needle || filterCount) empty.append(el('p', 'No blueprints match these filters.'), button('Clear search and filters', clearFilters));
+        else if (!mine) empty.append(el('p', 'Install a catalogue for this environment to browse its blueprints.'), button('Open tracker settings', () => navigate('settings')));
+        else if (browser.shelf === 'past') empty.append(el('p', 'No blueprints awaiting confirmation after a recorded wipe.'));
+        else if (browser.shelf === 'wishlist') empty.append(el('p', 'Open a blueprint in the catalogue to add it to your wishlist.'), button('Browse catalogue', () => navigate('catalogue')));
+        else empty.append(el('p', 'No blueprint evidence for this player yet. Check the selected installation and scan the game logs, or confirm names from your in-game library.'),
+          button('Open log tracker', () => navigate('settings')), button('Browse catalogue', () => navigate('catalogue')));
+        results.append(empty);
+        return;
+      }
+      const range = el('span', (start + 1) + '–' + Math.min(start + 50, rows.length) + ' of ' + rows.length);
+      if (rows.length <= 50) { pager.append(range); return; }
+      const prev = button('Previous', () => { browser.page--; draw(); });
+      const next = button('Next', () => { browser.page++; draw(); });
+      prev.disabled = !browser.page;
+      next.disabled = start + 50 >= rows.length;
+      pager.append(prev, range, next);
     }
     draw();
-    const recent = panel('Recent acquisitions');
-    if (!data.recent.length) recent.append(el('p', 'No acquisitions recorded for this profile.'));
-    for (const e of data.recent) evidence(recent, e);
-    if (data.unresolved.length) {
-      const p = panel('Resolve acquisitions');
-      const event = el('select'),
-        findAward = input('search');
-      const awardOptions = () => options(event, data.unresolved.filter(e => e.name.toLowerCase().includes(
-        findAward.value.toLowerCase())).slice(0, 100).map(e => [e.id, e.name + ' · ' + when(e.stamp)]));
-      awardOptions();
-      const target = input('search'),
-        matches = el('select');
-      const update = () => options(matches, [
-        ['', 'Select an identity'], ...data.rows.filter(r => (r.name + ' ' + r.id).toLowerCase()
-          .includes(target.value.toLowerCase())).slice(0, 100).map(r => [r.id, r.name + ' · ' + r.id])
-      ]);
-      update();
-      target.oninput = update;
-      const original = el('div');
-      const inspect = () => {
-        original.replaceChildren();
-        const award = data.unresolved.find(e => e.id === event.value);
-        if (award) evidence(original, award);
-      };
-      event.onchange = inspect;
-      findAward.oninput = () => {
-        awardOptions();
-        inspect();
-      };
-      inspect();
-      p.append(original);
-      const allBuilds = input('checkbox');
-      p.append(el('p',
-          'Confirm the original award against a catalogue identity. The alias applies to this profile.'),
-        group(label('Find original award', findAward), label('Original award', event), label(
-            'Find catalogue entry', target), label('Match', matches), label('Apply alias across builds',
-            allBuilds),
-          button('Confirm alias', async () => {
-            if (!matches.value || !event.value) throw Error(
-              'Select an acquisition and a catalogue entry.');
-            await act('alias', {
-              event: event.value,
-              id: matches.value,
-              all_builds: allBuilds.checked
-            });
-            await load();
-          })));
+    if (!mine && data.counts.complete && data.counts.obtainable) {
+      library.append(el('p', data.counts.owned_obtainable + ' of ' + data.counts.obtainable + ' obtainable blueprints owned.', 'muted'));
     }
+  }
+
+  function awardDetail() {
+    body.append(backToLibrary());
+    const event = data.event;
+    const p = panel(event.name);
+    p.append(el('p', 'This name appeared in an award for this player. Choose a catalogue match to link its recipe and acquisition history.', 'muted'));
+    const h = panel('Award history');
+    for (const e of data.history) evidence(h, e);
+    catalogueUpdate(p);
+    if (!data.targets.length) {
+      p.append(button('Open catalogue settings', () => navigate('settings')));
+      return;
+    }
+    const find = input('search'), matches = el('select'), allBuilds = input('checkbox');
+    function searchTargets() {
+      const needle = find.value.trim().toLowerCase();
+      options(matches, [['', 'Select a blueprint'], ...data.targets.filter(r =>
+        (r.name + ' ' + r.id).toLowerCase().includes(needle)).slice(0, 100).map(r => [r.id, r.name + ' · ' + r.id])]);
+    }
+    searchTargets();
+    find.oninput = searchTargets;
+    p.append(group(label('Search catalogue', find), label('Catalogue match', matches)),
+      group(label('Apply across builds', allBuilds), button('Confirm match', async () => {
+        if (!matches.value) throw Error('Select a catalogue entry first.');
+        await act('alias', {event: event.id, id: matches.value, all_builds: allBuilds.checked});
+        await openDetail(matches.value);
+      })), el('p', 'Award build · ' + (event.build || 'unknown'), 'muted'));
+  }
+
+  function confirmLibrary() {
+    body.append(backToLibrary());
+    const p = panel('Confirm from game list');
+    p.append(el('p', 'Open your blueprint list in the in-game Fabricator. Paste the names you can access, one per line. You can also paste text copied from a screenshot.'));
+    catalogueUpdate(p);
+    const names = el('textarea');
+    names.rows = 7;
+    const result = el('div', undefined, 'craft-preview');
+    const destination = {...scope};
+    const ticket = generation;
+    let version = 0;
+    names.oninput = () => { version++; result.replaceChildren(); };
+    const preview = button('Preview matches', async () => {
+      const requested = ++version;
+      const report = await api({action: 'match_names', content: names.value}, true, destination);
+      if (requested !== version || ticket !== generation) return;
+      result.replaceChildren();
+      const additions = report.matches.filter(r => !r.state);
+      const items = el('ul');
+      for (const r of report.matches) {
+        const action = r.state === 'owned' ? 'Already confirmed' : r.state === 'unowned' ? 'Skipped · marked unowned' : 'Confirm as owned';
+        items.append(el('li', r.name + ' · ' + action));
+      }
+      for (const name of report.unmatched) items.append(el('li', name + ' · No unique catalogue match'));
+      result.append(el('h3', 'Review matches for ' + data.profiles[destination.player] + ' · ' + destination.env), items);
+      if (!additions.length) return;
+      const content = JSON.stringify({format: 'sc-cockpit.collection/1', environment: destination.env,
+        profile: destination.player, rows: additions.map(r => ({kind: 'ownership', id: r.id, state: 'owned'}))});
+      result.append(button('Confirm ' + additions.length + (additions.length === 1 ? ' blueprint' : ' blueprints'), async () => {
+        const saved = await api({action: 'import', content}, true, destination);
+        if (ticket !== generation) return;
+        browsers.list = newBrowser();
+        await navigate('list');
+        feedback.textContent = saved.added + ' confirmed · ' + saved.duplicates + ' already confirmed · ' + saved.conflicts + ' conflicts skipped.';
+      }));
+    });
+    p.append(label('Blueprint names', names), group(preview), result);
   }
 
   function recipeInformation(container, name, contents) {
@@ -398,7 +501,11 @@
         }
         if (!Object.keys(item).length) continue;
         const box = el('details');
-        const heading = item.name || item.label || item.title || (Array.isArray(obj) ? 'Entry '+(Number(key)+1) : title(key));
+        let heading = item.name || item.label || item.title || (Array.isArray(obj) ? 'Entry '+(Number(key)+1) : title(key));
+        if (name === 'Materials') {
+          if (typeof item.quantity_scu === 'number') heading += ' · ' + item.quantity_scu.toLocaleString() + ' SCU';
+          else if (typeof item.quantity === 'number') heading += ' × ' + item.quantity.toLocaleString();
+        }
         box.append(el('summary', heading));
         box.ontoggle = () => {
           if (box.open && box.children.length === 1) draw(box,item);
@@ -414,14 +521,24 @@
   function detail() {
     const e = data.entry,
       a = data.assessment;
-    body.append(button('Back to blueprints', () => navigate('list')));
+    body.append(backToLibrary());
     const p = panel(e.name);
+    const description = [e.category, e.subcategory, e.manufacturer, a.size != null && 'Size ' + a.size,
+      e.craft_time_label && 'Craft time · ' + e.craft_time_label].filter(Boolean);
+    if (description.length) p.append(el('p', description.join(' · '), 'muted'));
+    if (e.description) p.append(el('p', value(e.description)));
+    const status = el('span', stateLabel(a), 'craft-state');
+    status.dataset.state = a.state;
+    const summary = group(status);
+    if (a.latest) summary.append(el('span', 'Latest award · ' + when(a.latest), 'muted'));
+    if (e.retained) summary.append(el('span', 'From an earlier catalogue', 'muted'));
+    p.append(summary);
     const state = select([
-      ['', 'Use acquisition evidence'],
-      ['owned', 'Manually owned'],
-      ['unowned', 'Manually unowned']
+      ['', 'Use automatic evidence'],
+      ['owned', 'Confirm owned'],
+      ['unowned', 'Mark unowned']
     ], ['owned', 'unowned'].includes(a.state) ? a.state : '');
-    p.append(el('p', pretty(a.state)), group(label('Ownership assessment', state), button('Save assessment',
+    p.append(group(label('Ownership', state), button('Save assessment',
         async () => {
           await act('ownership', {
             id: e.id,
@@ -459,11 +576,14 @@
     }
     const recipeFields = ['materials','recipe','quality'];
     for (const key of recipeFields) recipeInformation(body,title(key),e[key]);
-    facts(p, Object.entries(e).filter(([k, v]) => !['name','catalogue_version',...recipeFields].includes(k) && !(k === 'missions' && Array.isArray(v)) &&
-      v != null && v !== '' && (!Array.isArray(v) || v.length)).map(([k, v]) => [title(k), value(v)]));
-    facts(p, [
+    const metadata = el('details');
+    metadata.append(el('summary', 'Catalogue record'));
+    facts(metadata, Object.entries(e).filter(([k, v]) => !['name','description','category','subcategory','manufacturer','size','craft_time_label','catalogue_version',...recipeFields].includes(k) && !(k === 'missions' && Array.isArray(v)) &&
+      v != null && v !== '' && (!Array.isArray(v) || v.length)).map(([k, v]) => [title(k), Array.isArray(v) ? v.map(value).join(', ') : value(v)]));
+    facts(metadata, [
       ['Catalogue version', (e.retained ? e.catalogue_version : data.edition.version) || 'Unknown']
     ]);
+    body.append(metadata);
     if (data.history.length) {
       const h = panel('Acquisition evidence');
       for (const event of data.history) evidence(h, event);
@@ -472,8 +592,13 @@
 
   function activity() {
     const p = panel('Blueprint activity');
-    for (const r of data.rows.slice(0, 50)) p.append(el('p', when(r.stamp) + ' · ' + r.kind + ' · ' + r
-      .message));
+    const journal = el('ul', undefined, 'journal craft-journal');
+    for (const r of data.rows.slice(0, 50)) {
+      const row = el('li');
+      row.append(el('time', when(r.stamp)), el('span', title(r.kind)), el('span', r.message));
+      journal.append(row);
+    }
+    p.append(journal);
     if (!data.rows.length) p.append(el('p', 'No activity recorded.'));
     const prev = button('Newer', () => {
         offset -= 50;
@@ -628,13 +753,11 @@
   byId('craft-env').onchange = e => {
     pinnedEnv = e.target.value;
     pinnedPlayer = '';
-    scope = {
-      env: pinnedEnv
-    };
     navigate('list');
   };
   byId('craft-profile').onchange = e => {
-    scope.player = pinnedPlayer = e.target.value;
+    pinnedEnv = byId('craft-env').value;
+    pinnedPlayer = e.target.value;
     navigate('list');
   };
   for (const b of byId('craft-nav').children) b.onclick = () => navigate(b.dataset.craft);
@@ -654,12 +777,14 @@
         toastTimer = setTimeout(() => toast.hidden = true, 8000);
       }
       if (!byId('crafting').hidden) {
-        if (view !== 'settings' && ((revision !== undefined && revision !== r.revision) || (!
-            pinnedPlayer && view === 'list' && r.health.player !== activePlayer))) await load();
+        const revised = revision !== undefined && revision !== r.revision;
+        if ((['list', 'catalogue', 'activity'].includes(view) && (revised || (!pinnedPlayer && r.health.player !== activePlayer))) ||
+            (view === 'award' && revised && lastJob !== r.job && r.job.startsWith('Updated'))) await load();
         const p = byId('craft-progress');
-        if (p) p.textContent = healthText(r.health, r.job);
+        if (p) p.textContent = view === 'settings' ? healthText(r.health, r.job) : r.job === 'Idle' ? '' : r.job;
       }
       revision = r.revision;
+      lastJob = r.job;
       activePlayer = r.health.player;
     } catch (e) {
       if (!byId('crafting').hidden) feedback.textContent = e.message;

@@ -71,7 +71,7 @@ class BlueprintTests(unittest.TestCase):
         content += line('ZZ', 6).replace(b' to queue.', b' cut') + b'ReuseChannel BlueprintLibraryService\n'
         s = self.feed(content)
         self.assertEqual(s['counts']['historical'], 3)
-        self.assertEqual(s['counts']['owned'], 0)
+        self.assertEqual(s['counts']['owned'], 3)
         self.assertFalse(s['counts']['complete'])
         event, = s['unresolved']
         self.assertEqual(event['name'], 'Pulse "Rouge" Pistol')
@@ -174,6 +174,52 @@ class BlueprintTests(unittest.TestCase):
         self.assertRaises(ValueError, self.install, [dict(id='a', name='A'), dict(id='a', name='Duplicate')])
         self.assertEqual(self.tracker.read({})['edition']['version'], old)
 
+    def test_library_evidence_across_wipe_and_catalogue_refresh(self):
+        self.install([dict(id='shield', name='FR-66', item_class='shld_godi_s01_fr66_scitem'),
+                      dict(id='starter', name='Starter suit', is_available_by_default=True),
+                      dict(id='other', name='Other shield', obtainability='obtainable')], complete=True)
+        name = '[MIL-S1-A] FR-66'
+        s = self.feed(HEADER + line(name) + line(name, 9) + line('New name', 10) + line('New name', 11))
+        self.assertEqual((s['counts']['owned'], s['counts']['defaults']), (1, 1))
+        group, = s['award_groups']
+        self.assertEqual((group['name'], group['occurrences'], group['state']), ('New name', 2, 'unmatched'))
+        self.assertEqual(len(self.tracker.read(dict(view='award', id=group['id']))['history']), 2)
+        self.assertRaises(ValueError, self.tracker.read, dict(view='award', id=group['id'], player='personal'))
+        self.cmd('reset')
+        after = self.tracker.read({})
+        self.assertEqual((after['counts']['owned'], after['counts']['defaults']), (0, 1))
+        self.assertEqual(after['award_groups'][0]['state'], 'uncertain')
+        self.assertEqual(self.tracker.read(dict(view='detail', id='shield'))['assessment']['state'], 'uncertain')
+        doc = dict(format='sc-cockpit.collection/1', environment='LIVE', profile=s['player'], rows=[
+            dict(kind='event', name=name, stamp=after['wipe']),
+            dict(kind='event', name='New name', stamp=after['wipe'])])
+        self.cmd('import', content=json.dumps(doc))
+        self.assertEqual(self.tracker.read({})['counts']['owned'], 1)
+        self.cmd('alias', event=group['id'], id='other', all_builds=True)
+        merged = self.tracker.read({})
+        self.assertEqual((merged['counts']['owned'], merged['counts']['owned_obtainable']), (2, 1))
+        self.assertFalse(merged['award_groups'])
+        self.assertEqual(self.tracker.read(dict(view='award', id=group['id']))['event']['matched'], 'other')
+        self.cmd('ownership', id='shield', value='unowned')
+        self.assertEqual(self.tracker.read({})['counts']['owned'], 1)
+        self.cmd('ownership', id='shield', value=None)
+        self.assertEqual(self.tracker.read({})['counts']['owned'], 2)
+
+    def test_component_matching_and_pasted_names_are_conservative(self):
+        self.install([dict(id='small', name='Shield', item_class='shld_test_s01_shield_scitem'),
+                      dict(id='large', name='Shield', size=2),
+                      dict(id='known', name='Recon helmet', aliases=['Former helmet']),
+                      dict(id='legacy', name='Starter', sources=['Default access'])], source=catalogue.API)
+        self.cmd('ownership', id='small', value='unowned')
+        pasted = 'Shield\n[MIL-S1-A] Shield\n[MIL-S1-A] Shield\n[CIV-S3-A] Shield\nFormer helmet\nRecon helmet\nUnknown'
+        preview = self.cmd('match_names', content=pasted)
+        self.assertEqual([(r['id'], r['state']) for r in preview['matches']], [('small', 'unowned'), ('known', None)])
+        self.assertEqual(preview['unmatched'], ['Shield', '[CIV-S3-A] Shield', 'Unknown'])
+        self.assertEqual((self.tracker.read({})['counts']['owned'], self.tracker.read({})['counts']['defaults']), (0, 1))
+        self.cmd('wish', id='legacy', value=True)
+        self.install([dict(id='known', name='Recon helmet')])
+        self.assertEqual(self.tracker.read(dict(view='detail', id='legacy'))['assessment']['state'], 'unrecorded')
+
     def test_interchange_atomic_idempotent_and_conflict_aware(self):
         s = self.feed(HEADER+line(EXAMPLES[1][0]))
         ident = s['recent'][0]['matched']
@@ -220,6 +266,24 @@ class BlueprintTests(unittest.TestCase):
             self.cmd('update')
             wait_for(lambda: self.tracker.job.startswith('Update failed'))
         self.assertEqual(self.tracker.read({})['edition']['version'], version)
+
+    def test_wiki_pagination_uses_one_pinned_page_number(self):
+        code = '4.10.3-LIVE.13165946'
+        row = dict(uuid='first', output_name='Starter', game_version=code, is_available_by_default=True)
+        repeated = catalogue.API+'?page[number]=1&page[number]=2'
+        pages = [dict(data=dict(code=code, channel='live')),
+                 dict(data=[row], meta=dict(current_page=1, last_page=2, total=2), links=dict(next=repeated)),
+                 dict(data=[dict(row, uuid='second')], meta=dict(current_page=2, last_page=2, total=2))]
+        with patch('crafting.catalogue.wiki_json', side_effect=pages) as get:
+            doc = catalogue.wiki_catalogue('LIVE')
+        self.assertEqual(len(doc['entries']), 2)
+        self.assertTrue(doc['entries'][0]['is_available_by_default'])
+        from urllib.parse import parse_qs, urlsplit
+        self.assertEqual(parse_qs(urlsplit(get.call_args.args[0]).query),
+                         {'version': [code], 'page[size]': ['100'], 'page[number]': ['2']})
+        pages[-1]['meta']['total'] = 3
+        with patch('crafting.catalogue.wiki_json', side_effect=pages):
+            self.assertRaisesRegex(ValueError, 'Incomplete', catalogue.wiki_catalogue, 'LIVE')
 
     def test_migration_corruption_and_explicit_recovery(self):
         self.feed()
@@ -318,6 +382,6 @@ class BlueprintTests(unittest.TestCase):
         self.install([dict(id='new', name='Different item')])
         detail = self.tracker.read(dict(view='detail', id=ident))
         self.assertTrue(detail['entry']['retained'])
-        self.assertEqual(detail['assessment']['state'], 'historical')
+        self.assertEqual(detail['assessment']['state'], 'awarded')
         self.assertTrue(detail['assessment']['wish'])
         self.assertEqual(len(detail['history']), 1)
